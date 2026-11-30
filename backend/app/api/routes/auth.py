@@ -1,3 +1,4 @@
+import os
 from typing import Annotated
 from fastapi import APIRouter, HTTPException, Response, Cookie,BackgroundTasks
 from backend.app.core.connections import connection_manager
@@ -12,6 +13,7 @@ from backend.app.services.password_reset import request_password_reset, send_pas
     verify_token_for_reset_password
 from backend.database.session import SessionDep
 from backend.app.core.telegram_config import telegram_settings
+from backend.app.core.mail_config import mail_settings
 from backend.app.schemas.user import UserResponse
 from backend.app.services.phone_verification import PhoneVerificationError,verify_phone_code
 from backend.app.api.dependencies import CurrentUser
@@ -55,7 +57,7 @@ def login(session:SessionDep,data:LoginRequest,respone:Response):
         httponly=True,
         max_age=30 * 24 * 60 * 60,
         samesite="lax",
-        secure=False,
+        secure=os.environ.get("COOKIE_SECURE", "false").lower() == "true",
         path="/",
     )
     return user
@@ -71,6 +73,8 @@ def logout_session(session:SessionDep,response:Response,session_token:Annotated[
 
 @auth_router.post('/request-email-verification',response_model=EmailVerificationResponse,summary="Отправка письма потверждения почты")
 def send_verification_email(session:SessionDep, user:CurrentUser):
+    if mail_settings.MAIL_PROVIDER == 'disabled':
+        raise HTTPException(status_code=503, detail='Отправку писем подключим позже')
     new_email_verif=request_email_verification(session=session,user=user)
     return EmailVerificationResponse(expires_at=new_email_verif.expires_at)
 
@@ -80,6 +84,8 @@ def verify_email(session:SessionDep,data:VerifyEmailRequest):
 
 @auth_router.post('/request-password-reset',response_model=PasswordResetRequestResponse,status_code=202)
 def request_endpoint_password_reset(session:SessionDep,data: PasswordResetRequest,background_tasks: BackgroundTasks):
+    if mail_settings.MAIL_PROVIDER == 'disabled':
+        raise HTTPException(status_code=503, detail='Восстановление пароля по почте пока недоступно')
     result = request_password_reset(session, data.email)
     if result is not None:
         application,token=result

@@ -15,8 +15,8 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from backend.app.core import media_config
 
-ENCODING_SLOTS = BoundedSemaphore(2)
-UPLOAD_SLOTS = BoundedSemaphore(2)
+ENCODING_SLOTS = BoundedSemaphore(media_config.media_settings.AWS_MEDIA_CONCURRENCY)
+UPLOAD_SLOTS = BoundedSemaphore(media_config.media_settings.AWS_MEDIA_CONCURRENCY)
 
 
 @contextmanager
@@ -48,6 +48,10 @@ def storage_path(key: str, folder: str = "files") -> Path:
 def write_file(content: bytes, extension: str, folder: str = "files") -> str:
     key = f"{uuid4().hex}.{extension}"
     path = storage_path(key, folder)
+    if media_config.media_settings.AWS_MEDIA_BACKEND == 's3':
+        from backend.app.services import object_storage
+        object_storage.write(content, key, folder)
+        return key
     path.parent.mkdir(parents=True, exist_ok=True)
     created = False
     try:
@@ -63,6 +67,15 @@ def write_file(content: bytes, extension: str, folder: str = "files") -> str:
 
 def remove_file(key: str, folder: str = "files"):
     try:
+        if media_config.media_settings.AWS_MEDIA_BACKEND == 's3':
+            from backend.app.services import object_storage
+            from botocore.exceptions import BotoCoreError, ClientError
+            try:
+                object_storage.remove(key, folder)
+            except (BotoCoreError, ClientError):
+                import logging
+                logging.getLogger(__name__).warning('Could not clean up an unused remote media file')
+            return
         storage_path(key, folder).unlink(missing_ok=True)
     except OSError:
         # A failed cleanup must not turn an already committed operation into a failed upload.

@@ -4,6 +4,8 @@ from smtplib import SMTP_SSL
 from ssl import create_default_context
 
 def send_email(to_email:str,subject:str,text:str):
+    if mail_settings.MAIL_PROVIDER == 'disabled':
+        raise RuntimeError('Email delivery is not configured for this deployment')
     message=EmailMessage()
 
     message['To']=to_email

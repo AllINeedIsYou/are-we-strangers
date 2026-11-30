@@ -9,6 +9,7 @@ export default function DevAccountSwitch({ user, onSwitch }: { user: Account; on
   const inFlight = useRef(false);
   const generation = useRef(0);
   useEffect(() => {
+    if (!import.meta.env.DEV) return;
     const controller = new AbortController();
     const revision = ++generation.current;
     setError('');

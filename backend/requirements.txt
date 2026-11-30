@@ -1,0 +1,16 @@
+fastapi==0.162.0
+starlette==1.10.0
+uvicorn[standard]==0.54.0
+SQLAlchemy==2.1.6
+alembic==1.20.1
+psycopg[binary]==3.3.6
+pydantic==2.13.5
+pydantic-settings==2.16.1
+email-validator==2.3.0
+pwdlib[argon2]==0.3.1
+phonenumbers==9.0.41
+aiogram==3.31.0
+requests==2.34.2
+boto3==1.44.15
+-r requirements-media.txt
+-r requirements-push.txt
