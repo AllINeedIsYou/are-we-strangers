@@ -1,0 +1,2 @@
+# Install into the existing backend environment: pip install -r backend/requirements-push.txt
+pywebpush==2.5.0

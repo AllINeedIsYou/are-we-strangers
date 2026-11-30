@@ -8,6 +8,7 @@ from backend.app.api.routes.moments import moments_router
 from backend.app.api.routes.future_questions import future_questions_router
 from backend.app.api.routes.chapters import chapters_router
 from backend.app.api.routes.archive import archive_router
+from backend.app.api.routes.push import push_router
 
 
 
@@ -22,6 +23,7 @@ api_router.include_router(moments_router)
 api_router.include_router(future_questions_router)
 api_router.include_router(chapters_router)
 api_router.include_router(archive_router)
+api_router.include_router(push_router)
 #api_router.include_router()
 #api_router.include_router()
 #api_router.include_router()

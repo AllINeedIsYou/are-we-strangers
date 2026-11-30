@@ -60,13 +60,13 @@ function errorMessage(payload: unknown, status: number): string {
   return 'Не удалось выполнить запрос. Попробуй ещё раз';
 }
 
-export async function apiRequest<T>(path: string, body?: unknown, options: { method?: string; signal?: AbortSignal } = {}): Promise<T> {
+export async function apiRequest<T>(path: string, body?: unknown, options: { method?: string; signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
       method: options.method || (body === undefined ? 'GET' : 'POST'),
       credentials: 'include',
-      headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...options.headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
     });

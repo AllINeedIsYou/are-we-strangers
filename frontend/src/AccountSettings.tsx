@@ -3,10 +3,12 @@ import { Check, ChevronRight, CircleAlert, KeyRound, Mail, Phone } from 'lucide-
 import { ApiError, authApi, friendlyError, type Account } from './authApi';
 import PasswordRecoveryForm from './PasswordRecoveryForm';
 import EmailChangeForm from './EmailChangeForm';
+import PushSettings from './PushSettings';
+import type { PushNotifications } from './pushNotifications';
 
-type Props = { user: Account; onUpdate: (user: Account) => void; onExpired: () => void };
+type Props = { user: Account; onUpdate: (user: Account) => void; onExpired: () => void; push?: PushNotifications | null };
 
-export default function AccountSettings({ user, onUpdate, onExpired }: Props) {
+export default function AccountSettings({ user, onUpdate, onExpired, push }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [sent, setSent] = useState(false);
@@ -49,6 +51,7 @@ export default function AccountSettings({ user, onUpdate, onExpired }: Props) {
 
   return <section className="account-settings" aria-label="Аккаунт">
     <div className="account-identity"><strong>{user.name}</strong><span>{user.username}</span></div>
+    {push && <PushSettings store={push} />}
     <details className="account-security-group">
       <summary><Mail /><span>Почта<small className="account-email"><span>{user.email}</span>{!verified && <span className="email-unverified-mark" role="img" aria-label="Почта не подтверждена" title="Почта не подтверждена"><CircleAlert aria-hidden="true" /></span>}</small></span><ChevronRight /></summary>
       <div className="account-security-actions">

@@ -1,8 +1,7 @@
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
-from backend.app.models import Users, Messages, MutedChat
+from backend.app.models import Users, MutedChat
 from backend.app.schemas.notifications import MutedChatsResponse, ChatNotificationsRequest, ChatNotificationsResponse
-from backend.app.models.moments import Moments,MessagesForMoments
 from backend.app.services.chats import get_chat_for_user
 from fastapi import HTTPException
 

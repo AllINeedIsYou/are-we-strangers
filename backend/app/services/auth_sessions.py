@@ -48,3 +48,14 @@ def revoke_auth_session(session:Session,token:str|None):
     except SQLAlchemyError:
         session.rollback()
         raise
+
+def get_active_auth_session(session:Session,user:Users,token:str|None):
+    if token is None:
+        raise HTTPException(status_code=401)
+    token_hash=hash_token(token)
+    now=datetime.now(timezone.utc)
+    query=session.query(AuthSession).filter(AuthSession.user_id==user.id,AuthSession.token_hash==token_hash,AuthSession.revoked_at.is_(None),AuthSession.expires_at>now).first()
+    if query is None:
+        raise HTTPException(status_code=401)
+
+    return query

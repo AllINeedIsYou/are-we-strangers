@@ -1,0 +1,12 @@
+{
+  "id": "/",
+  "name": "Are we strangers?",
+  "short_name": "Are we strangers?",
+  "lang": "ru",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#080809",
+  "theme_color": "#080809",
+  "icons": [{ "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }]
+}

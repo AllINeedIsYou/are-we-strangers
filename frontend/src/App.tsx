@@ -18,6 +18,7 @@ import ChapterProposalNotice from './ChapterProposalNotice';
 import ScrollToBottom from './ScrollToBottom';
 import useArchive from './useArchive';
 import useNotifications from './useNotifications';
+import useWebPush, { isPushTarget, type PushTarget } from './useWebPush';
 import { archiveKey } from './archiveStore';
 import ArchiveAction from './ArchiveAction';
 import ArchiveEmpty from './ArchiveEmpty';
@@ -103,6 +104,11 @@ export default function App() {
   const [demoMode, setDemoMode] = useState(false);
   const [chatId, setChatId] = useState('mira');
   const [mobileChat, setMobileChat] = useState(false);
+  const [pushTarget, setPushTarget] = useState<PushTarget | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const target = { chat_id: Number(params.get('push_chat')), user_id: Number(params.get('push_user')) };
+    return isPushTarget(target) ? target : null;
+  });
   const [search, setSearch] = useState('');
   const [newSearch, setNewSearch] = useState('');
   const [openingUser, setOpeningUser] = useState<number | null>(null);
@@ -195,6 +201,11 @@ export default function App() {
     ? replySource ? quoteFor(replySource) : { ...replyTo, text: 'Исходное сообщение недоступно', author: 'Ответ на сообщение' }
     : replyTo;
   const activeChatRef = useRef(chat.id); activeChatRef.current = chat.id;
+  const push = useWebPush(account?.id ?? null, {
+    userId: account?.id ?? null,
+    chatId: !demoMode && stage === 'chat' && (wide || mobileChat) && !contactVisible && !modal && !panel ? chat.serverId ?? null : null,
+    visible: !demoMode && stage === 'chat',
+  }, setPushTarget, clearUser);
   const pinned = demoMode
     ? messages.filter(message => message.pinned && !message.kind).reverse()
     : live.pins[chat.id] ?? [];
@@ -327,6 +338,16 @@ export default function App() {
     try { setAvatar(JSON.parse(localStorage.getItem(`aws.avatar.user.${account.id}`) || 'null') || undefined); }
     catch { setAvatar(undefined); }
   }, [account?.id]);
+  useEffect(() => {
+    if (!pushTarget || !account || demoMode) return;
+    if (pushTarget.user_id !== account.id) { setPushTarget(null); return; }
+    const target = state.chats.find(item => item.serverId === pushTarget.chat_id);
+    if (!target) return;
+    setModal(null); selectChat(target.id); setPushTarget(null);
+    const url = new URL(window.location.href);
+    url.searchParams.delete('push_chat'); url.searchParams.delete('push_user');
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }, [pushTarget, account?.id, state.chats, demoMode]);
   useEffect(() => { if (account) setName(account.name); }, [account?.name]);
   useEffect(() => {
     if (!account || demoOwner !== account.id) return;
@@ -1053,7 +1074,7 @@ export default function App() {
       </form>
     </Modal>}
     {modal === 'settings' && account && <Modal title="Настройки" onClose={closeModal}>
-      <AccountSettings key={account.id} user={account} onUpdate={acceptUser} onExpired={clearUser} />
+      <AccountSettings key={account.id} user={account} onUpdate={acceptUser} onExpired={clearUser} push={push} />
       <button className="setting-row" disabled={loggingOut} onClick={() => { void signOut(); }}><LogOut /><span>{loggingOut ? 'Выходим…' : 'Выйти из аккаунта'}</span><ChevronRight /></button>
       {accountError && <p className="auth-error" role="alert">{accountError}</p>}
       {removedUndo && <button className="setting-row" onClick={() => { setState(previous => restoreMessages(previous, removedUndo)); setRemovedUndo(null); }}><Reply /><span>Восстановить последние удалённые сообщения</span></button>}

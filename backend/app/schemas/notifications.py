@@ -1,5 +1,4 @@
-from pydantic import BaseModel, Field, field_validator, AwareDatetime, ConfigDict
-from datetime import datetime
+from pydantic import BaseModel, Field, ConfigDict
 from typing import Annotated
 class ChatNotificationsRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')

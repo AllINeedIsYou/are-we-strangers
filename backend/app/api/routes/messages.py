@@ -1,5 +1,5 @@
 from typing import Annotated
-from fastapi import APIRouter,Query
+from fastapi import APIRouter,Query,BackgroundTasks
 from backend.app.api.dependencies import CurrentUser
 from backend.app.schemas.messages import MessageResponse, CreateMessageRequest,EditMessageRequest,DeleteMessagesRequest,DeleteMessagesResponse,ForwardMessagesRequest
 from backend.app.services.chats import get_chat_for_user
@@ -7,12 +7,13 @@ from backend.app.services.messages import create_message,get_chat_messages,edit_
 from backend.database.session import SessionDep
 from backend.app.core.connections import connection_manager
 from anyio import from_thread
+from backend.app.services.web_push import send_message_push_safely
 
 
 message_router=APIRouter(prefix='/chats/{chat_id}/messages', tags=['Messages'])
 
 @message_router.post('',response_model=MessageResponse, status_code=201)
-def send_message(session:SessionDep,user:CurrentUser,chat_id:int,data:CreateMessageRequest):
+def send_message(session:SessionDep,user:CurrentUser,chat_id:int,data:CreateMessageRequest,background_tasks:BackgroundTasks):
     new_message=create_message(session=session,user=user,chat_id=chat_id,data=data)
 
     event={
@@ -37,6 +38,7 @@ def send_message(session:SessionDep,user:CurrentUser,chat_id:int,data:CreateMess
     )
 
 
+    background_tasks.add_task(send_message_push_safely, new_message.id)
     return new_message
 
 @message_router.get('',response_model=list[MessageResponse])
@@ -95,7 +97,7 @@ def messages_delete(session:SessionDep,user:CurrentUser,chat_id:int,data:DeleteM
     return response
 
 @message_router.post('/forward',response_model=list[MessageResponse],status_code=201)
-def forward_endpoint_messages(session:SessionDep,user:CurrentUser,chat_id:int,data:ForwardMessagesRequest):
+def forward_endpoint_messages(session:SessionDep,user:CurrentUser,chat_id:int,data:ForwardMessagesRequest,background_tasks:BackgroundTasks):
     list_of_copy_message=forward_messages(session=session,user=user,chat_id=chat_id,source_chat_id=data.source_chat_id,message_ids=data.message_ids)
 
     chat = get_chat_for_user(session, user, chat_id)
@@ -121,6 +123,8 @@ def forward_endpoint_messages(session:SessionDep,user:CurrentUser,chat_id:int,da
             event
         )
 
+    for copy_message in list_of_copy_message:
+        background_tasks.add_task(send_message_push_safely, copy_message.id)
     return list_of_copy_message
 @message_router.get('/search',response_model=list[MessageResponse])
 def search_endpoint_chat_messages(session:SessionDep,user:CurrentUser,chat_id:int,q:str,before_id:Annotated[int|None,Query(gt=0)]=None):

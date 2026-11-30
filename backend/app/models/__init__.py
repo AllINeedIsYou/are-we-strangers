@@ -10,3 +10,4 @@ from backend.app.models.chapters import Chapters
 from backend.app.models.arhives import ArchivedChat,ArchivedFutureQuestion,ArchivedMoment
 from backend.app.models.email_change import EmailChanges
 from backend.app.models.notifications import MutedChat
+from backend.app.models.WebPushSubscription import WebPushSubscription
