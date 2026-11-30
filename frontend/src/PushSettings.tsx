@@ -1,5 +1,5 @@
 import { Bell, ChevronRight } from 'lucide-react';
-import type { PushNotifications } from './pushNotifications';
+import type { PushNotifications } from './deviceDelivery';
 import { usePushSnapshot } from './useWebPush';
 
 export default function PushSettings({ store }: { store: PushNotifications }) {

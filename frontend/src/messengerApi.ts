@@ -1,7 +1,8 @@
 import { ApiError, apiRequest } from './authApi.ts';
 import type { Chat, Message, Moment } from './domain.ts';
+import { avatarAsset, isServerMedia, toMediaAsset, type ServerMedia } from './mediaApi.ts';
 
-export type PublicUser = { id: number; name: string; username: string; bio?: string | null; birthday?: string | null };
+export type PublicUser = { id: number; name: string; username: string; bio?: string | null; birthday?: string | null; avatar_url?: string | null };
 export type ArchiveKind = 'chat' | 'moment' | 'question';
 export type ServerArchive = { chat_ids: number[]; moment_ids: number[]; question_ids: number[] };
 export type ArchiveChange = { chat_id: number; item_type: ArchiveKind; item_id: number; archived: boolean };
@@ -20,10 +21,10 @@ export function isArchive(value: unknown): value is ServerArchive {
   return !!row && ids(row.chat_ids) && ids(row.moment_ids) && ids(row.question_ids);
 }
 export type ServerChat = { id: number; created_at: string; partner: PublicUser; unread_count: number };
-export type ServerMessage = { id: number; chat_id: number; sender_id: number; text: string; created_at: string; is_read: boolean; is_edited: boolean; reply_to_id: number | null; forwarded_from_name?: string | null };
+export type ServerMessage = { id: number; chat_id: number; sender_id: number; text: string; created_at: string; is_read: boolean; is_edited: boolean; reply_to_id: number | null; forwarded_from_name?: string | null; media?: ServerMedia[] };
 export type ReadReceipt = { reader_id: number; chat_id: number; message_ids: number[] };
 export type DeletedMessages = { actor_id: number; chat_id: number; message_ids: number[]; scope: 'self' | 'everyone' };
-type MomentCopy = { moments_id: number; source_message_id: number; author_name: string; text: string; message_created_at: string };
+type MomentCopy = { moments_id: number; source_message_id: number; author_name: string; text: string; message_created_at: string; media?: ServerMedia[] };
 export type ServerMomentCard = {
   moment: { id: number; chat_id: number; author_id: number; reason: string; response: string | null; created_at: string };
   messages: MomentCopy[];
@@ -68,7 +69,8 @@ export function isMomentCard(value: unknown): value is ServerMomentCard {
   return !!moment && positive(moment.id) && positive(moment.chat_id) && positive(moment.author_id)
     && typeof moment.reason === 'string' && (moment.response === null || typeof moment.response === 'string') && date(moment.created_at)
     && Array.isArray(card?.messages) && card.messages.every(copy => copy && copy.moments_id === moment.id
-      && positive(copy.source_message_id) && typeof copy.author_name === 'string' && typeof copy.text === 'string' && date(copy.message_created_at));
+      && positive(copy.source_message_id) && typeof copy.author_name === 'string' && typeof copy.text === 'string' && date(copy.message_created_at)
+      && (copy.media === undefined || Array.isArray(copy.media) && copy.media.every(isServerMedia)));
 }
 export function isPublicUser(value: unknown): value is PublicUser {
   const user = value as PublicUser | null;
@@ -80,7 +82,8 @@ export function isServerMessage(value: unknown): value is ServerMessage {
   return !!message && positive(message.id) && positive(message.chat_id) && positive(message.sender_id)
     && typeof message.text === 'string' && date(message.created_at) && typeof message.is_read === 'boolean' && typeof message.is_edited === 'boolean'
     && (message.reply_to_id === null || positive(message.reply_to_id))
-    && (message.forwarded_from_name == null || typeof message.forwarded_from_name === 'string');
+    && (message.forwarded_from_name == null || typeof message.forwarded_from_name === 'string')
+    && (message.media === undefined || Array.isArray(message.media) && message.media.every(item => isServerMedia(item) && item.url === `/api/chats/${message.chat_id}/messages/${message.id}/media/${item.id}`));
 }
 const ids = (value: unknown): value is number[] => Array.isArray(value) && value.every(positive);
 export function isReadReceipt(value: unknown): value is ReadReceipt {
@@ -199,8 +202,8 @@ export const messengerApi = {
   },
   setPin: (chatId: number, messageId: number, pinned: boolean, signal?: AbortSignal) =>
     apiRequest<void>(`/api/chats/${chatId}/pins/${messageId}`, undefined, { method: pinned ? 'POST' : 'DELETE', signal }),
-  send: async (chatId: number, text: string, signal?: AbortSignal, replyToId?: number) => {
-    const body = replyToId === undefined ? { text } : { text, reply_to_id: replyToId };
+  send: async (chatId: number, text: string, signal?: AbortSignal, replyToId?: number, attachmentIds?: string[], clientId?: string) => {
+    const body = { text, ...(replyToId === undefined ? {} : { reply_to_id: replyToId }), ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}), ...(clientId ? { client_id: clientId } : {}) };
     const message = checked(await apiRequest(`/api/chats/${chatId}/messages`, body, { signal }), isServerMessage);
     if (message.chat_id !== chatId) throw new ApiError(0, 'Сервер вернул сообщение другого чата');
     return message;
@@ -230,13 +233,14 @@ export const messengerApi = {
 };
 export function toChat(chat: ServerChat): Chat {
   return { id: chatKey(chat.id), serverId: chat.id, partnerId: chat.partner.id, createdAt: chat.created_at,
-    name: chat.partner.name, username: chat.partner.username, bio: chat.partner.bio ?? undefined, birthday: chat.partner.birthday ?? undefined,
+    name: chat.partner.name, username: chat.partner.username, bio: chat.partner.bio ?? undefined, birthday: chat.partner.birthday ?? undefined, avatar: avatarAsset(chat.partner.avatar_url),
     initial: Array.from(chat.partner.name)[0]?.toLocaleUpperCase('ru') || '?', online: false, unread: chat.unread_count };
 }
 export function toMessage(message: ServerMessage, ownId: number): Message {
   return { id: `message-${message.id}`, serverId: message.id, chatId: chatKey(message.chat_id), createdAt: message.created_at,
     own: message.sender_id === ownId, text: message.text, read: message.is_read, edited: message.is_edited,
     replyToId: message.reply_to_id === null ? undefined : `message-${message.reply_to_id}`, forwardedFrom: message.forwarded_from_name ?? undefined,
+    ...(message.media?.length ? { media: message.media.map(toMediaAsset) } : {}),
     time: new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' }).format(new Date(message.created_at)) };
 }
 export function toMoment(card: ServerMomentCard): Moment {
@@ -250,6 +254,7 @@ export function toMoment(card: ServerMomentCard): Moment {
     messages: card.messages.map(copy => ({
       id: `moment-${moment.id}-copy-${copy.source_message_id}`, chatId: key, own: false,
       text: copy.text, authorName: copy.author_name, time: formatTime.format(new Date(copy.message_created_at)),
+      ...(copy.media?.length ? { media: copy.media.map(toMediaAsset) } : {}),
     })),
   };
 }

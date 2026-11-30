@@ -1,6 +1,6 @@
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
-from backend.app.models import Users,Messages
+from backend.app.models import Users,Messages,MomentAttachment
 from backend.app.schemas.moments import MomentCreateRequest,ReplyToMomentRequest
 from backend.app.models.moments import Moments,MessagesForMoments
 from backend.app.services.chats import get_chat_for_user
@@ -41,6 +41,8 @@ def create_moment(session:Session,user:Users,chat_id:int,data:MomentCreateReques
                 text=message.text
             )
 
+            new_messagesformoments.attachments = [MomentAttachment(media_file=item.media_file, position=index)
+                                                 for index, item in enumerate(message.attachments)]
             list_new_messagesformoments.append(new_messagesformoments)
             session.add(new_messagesformoments)
 

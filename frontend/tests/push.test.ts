@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError } from '../src/authApi.ts';
-import { applicationKey, makePushApi, PushNotifications, type DeviceSubscription, type PushApi, type PushEnvironment } from '../src/pushNotifications.ts';
+import { applicationKey, makePushApi, PushNotifications, type DeviceSubscription, type PushApi, type PushEnvironment } from '../src/deviceDelivery.ts';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 function fixture() {

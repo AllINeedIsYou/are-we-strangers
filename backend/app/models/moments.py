@@ -1,4 +1,5 @@
-from sqlalchemy.orm import Mapped,mapped_column
+from __future__ import annotations
+from sqlalchemy.orm import Mapped,mapped_column,relationship
 from sqlalchemy import DateTime, func, ForeignKey,String,Text
 from backend.database.base import Base
 from datetime import datetime
@@ -33,6 +34,17 @@ class MessagesForMoments(Base):
     message_created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True))
 
     text: Mapped[str] = mapped_column(Text)
+
+    moment: Mapped[Moments] = relationship(lazy="joined")
+    attachments: Mapped[list["MomentAttachment"]] = relationship(
+        back_populates="copy", order_by="MomentAttachment.position", lazy="selectin", cascade="all, delete-orphan",
+    )
+
+    @property
+    def media(self):
+        return [item.media_file.response(
+            f"/api/chats/{self.moment.chat_id}/moments/{self.moments_id}/messages/{self.id}/media/{item.media_id}")
+            for item in self.attachments]
 
 
 

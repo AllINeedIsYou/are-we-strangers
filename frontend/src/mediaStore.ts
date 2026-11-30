@@ -21,10 +21,12 @@ export async function storeMedia(blob: Blob, kind: MediaKind, name: string, dura
   if (!blob.size) throw new Error('Запись пустая. Попробуй ещё раз.');
   if (blob.size > maxBytes) throw new Error('Файл слишком большой. Максимум — 50 МБ.');
   const asset: MediaAsset = { id: id(), kind, name, size: blob.size, mime: blob.type || 'application/octet-stream', ...(duration !== undefined ? { duration } : {}) };
+  // Persist bytes, not a picker-backed File/Blob handle (unreliable after a Safari picker resets).
+  const stored = { bytes: await blob.arrayBuffer(), type: asset.mime };
   const db = await openMediaDB();
   await new Promise<void>((resolve, reject) => {
     const transaction = db.transaction('assets', 'readwrite');
-    transaction.objectStore('assets').put(blob, asset.id);
+    transaction.objectStore('assets').put(stored, asset.id);
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(new Error('Не удалось сохранить медиа. Возможно, память браузера заполнена.'));
     transaction.onerror = () => reject(new Error('Не удалось сохранить медиа в браузере.'));
@@ -35,8 +37,22 @@ export async function loadMedia(assetId: string): Promise<Blob | null> {
   const db = await openMediaDB();
   return new Promise((resolve, reject) => {
     const request = db.transaction('assets', 'readonly').objectStore('assets').get(assetId);
-    request.onsuccess = () => resolve(request.result instanceof Blob ? request.result : null);
+    request.onsuccess = () => {
+      const value = request.result;
+      // Keep reading drafts saved before byte-based storage was introduced.
+      resolve(value instanceof Blob ? value : value?.bytes instanceof ArrayBuffer
+        ? new Blob([value.bytes], { type: typeof value.type === 'string' ? value.type : 'application/octet-stream' }) : null);
+    };
     request.onerror = () => reject(request.error);
+  });
+}
+export async function removeLocalMedia(assetId: string): Promise<void> {
+  const db = await openMediaDB();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('assets', 'readwrite');
+    transaction.objectStore('assets').delete(assetId);
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = transaction.onerror = () => reject(transaction.error);
   });
 }
 export function fileKind(mime: string): MediaKind {

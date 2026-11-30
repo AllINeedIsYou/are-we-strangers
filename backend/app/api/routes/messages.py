@@ -16,6 +16,9 @@ message_router=APIRouter(prefix='/chats/{chat_id}/messages', tags=['Messages'])
 def send_message(session:SessionDep,user:CurrentUser,chat_id:int,data:CreateMessageRequest,background_tasks:BackgroundTasks):
     new_message=create_message(session=session,user=user,chat_id=chat_id,data=data)
 
+    if not getattr(new_message, '_created_now', True):
+        return new_message
+
     event={
     'type':'message.created',
     'message':MessageResponse.model_validate(new_message).model_dump(mode='json')

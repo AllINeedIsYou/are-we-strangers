@@ -64,9 +64,11 @@ export default function useAuthSession() {
         if (!abort.signal.aborted && revision.current === started && error instanceof ApiError && error.status === 401) clearUser();
       }
     };
+    const profileChanged = (event: Event) => { if ((event as CustomEvent).detail?.user_id === userId) void sync(); };
+    window.addEventListener('aws-profile-updated', profileChanged);
     window.addEventListener('focus', sync);
     document.addEventListener('visibilitychange', sync);
-    return () => { pending?.abort(); window.removeEventListener('focus', sync); document.removeEventListener('visibilitychange', sync); };
+    return () => { pending?.abort(); window.removeEventListener('aws-profile-updated', profileChanged); window.removeEventListener('focus', sync); document.removeEventListener('visibilitychange', sync); };
   }, [user?.id, acceptUser, clearUser]);
 
   return { user, checking, sessionError, acceptUser, clearUser, refresh };

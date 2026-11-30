@@ -128,6 +128,7 @@ export class MessengerStore {
       let data: unknown;
       try { data = JSON.parse(String(event.data)); } catch { return; }
       if (!data || typeof data !== 'object' || !('type' in data)) return;
+      if (typeof window !== 'undefined' && ['message.created', 'message.updated', 'messages.deleted'].includes(String(data.type))) window.dispatchEvent(new CustomEvent('aws-media-changed'));
       if (data.type === 'connected' && 'user_id' in data) {
         if (data.user_id !== this.ownId) { this.stop(); this.options.onExpired(); return; }
         this.clearSocketTimers(); this.attempts = 0; this.update({ connection: 'online' });
@@ -147,6 +148,7 @@ export class MessengerStore {
           } catch { socket.close(); }
         }, 20_000);
       } else if (data.type === 'pong') clearTimeout(this.pongTimer);
+      else if (data.type === 'profile.updated') { void this.refresh(); if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('aws-profile-updated', { detail: data })); }
       else if (data.type === 'archive.changed') this.archives.receive(data);
       else if (data.type === 'chat.notifications_changed') this.notifications.receive(data);
       else if (data.type === 'message.created' && 'message' in data && isServerMessage(data.message)) this.receive(data.message);
@@ -749,18 +751,18 @@ export class MessengerStore {
       this.upsertChats([chat]); void this.syncChat(chat.id, epoch); return chatKey(chat.id);
     } catch (error) { this.handleError(error, epoch); throw error; }
   };
-  sendText = async (key: string, text: string, replyToId?: number) => {
+  sendText = async (key: string, text: string, replyToId?: number, attachmentIds?: string[], clientId?: string) => {
     const chat = this.snapshot.state.chats.find(item => item.id === key);
     if (!chat?.serverId || !this.active || this.snapshot.sending[key]) return false;
     const epoch = this.epoch;
     this.update({ sending: { ...this.snapshot.sending, [key]: true } });
     try {
-      const message = await this.api.send(chat.serverId, text, this.abort.signal, replyToId);
+      const message = await this.api.send(chat.serverId, text, this.abort.signal, replyToId, attachmentIds, clientId);
       if (!this.current(epoch)) return false;
       this.receive(message); return true;
     } catch (error) {
       this.handleError(error, epoch);
-      // No automatic POST retry: the server has no client_id/idempotency key yet.
+      // User-initiated retry reuses the same media send key; never retry POST automatically.
       if (this.current(epoch)) void this.refresh();
       throw error;
     } finally { if (this.current(epoch)) this.update({ sending: { ...this.snapshot.sending, [key]: false } }); }

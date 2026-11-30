@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { browserPush, makePushApi, PushNotifications } from './pushNotifications';
+import { browserPush, makePushApi, PushNotifications } from './deviceDelivery';
 
 export type PushTarget = { user_id: number; chat_id: number };
 type Context = { userId: number | null; chatId: number | null; visible: boolean };

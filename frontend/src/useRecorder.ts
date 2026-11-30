@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { storeMedia } from './mediaStore';
+import { storeMedia, removeLocalMedia } from './mediaStore';
 import { chooseRecordingMime, recordingError, stopMediaTracks, type RecordingKind } from './recording';
 import type { MediaAsset } from './domain';
 
 export type RecordingPhase = 'idle' | 'requesting' | 'recording' | 'paused' | 'preview' | 'saving';
-export function useRecorder(onComplete: (asset: MediaAsset) => void, requestStream?: (kind: RecordingKind) => Promise<MediaStream>) {
+export function useRecorder(onComplete: (asset: MediaAsset) => void | Promise<void>, requestStream?: (kind: RecordingKind) => Promise<MediaStream>, onDiscard?: (asset: MediaAsset) => void) {
   const [phase, setPhase] = useState<RecordingPhase>('idle');
   const [kind, setKind] = useState<RecordingKind>('voice');
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -23,8 +23,10 @@ export function useRecorder(onComplete: (asset: MediaAsset) => void, requestStre
   const lastTick = useRef(0);
   const samples = useRef<number[]>([]);
   const complete = useRef(onComplete); complete.current = onComplete;
+  const discard = useRef(onDiscard); discard.current = onDiscard;
   const phaseRef = useRef(phase); phaseRef.current = phase;
   const saveOnStop = useRef(false);
+  const pendingAsset = useRef<MediaAsset | null>(null);
   function release() {
     if (timer.current) clearInterval(timer.current);
     timer.current = null;
@@ -33,7 +35,8 @@ export function useRecorder(onComplete: (asset: MediaAsset) => void, requestStre
     if (alive.current) { setStream(null); setLevel(0); }
   }
   function cancel() {
-    generation.current++; saveOnStop.current = false;
+    if (pendingAsset.current) { discard.current?.(pendingAsset.current); void removeLocalMedia(pendingAsset.current.id).catch(() => undefined); }
+    generation.current++; pendingAsset.current = null; saveOnStop.current = false;
     if (recorder.current?.state !== 'inactive') recorder.current?.stop();
     release(); setBlob(null); setDuration(0); setPeaks([]); setError(''); setPhase('idle'); phaseRef.current = 'idle';
   }
@@ -41,9 +44,12 @@ export function useRecorder(onComplete: (asset: MediaAsset) => void, requestStre
     setPhase('saving'); phaseRef.current = 'saving';
     try {
       const ext = result.type.includes('mp4') ? (mode === 'voice' ? 'm4a' : 'mp4') : 'webm';
-      const asset = await storeMedia(result, mode, `${mode === 'voice' ? 'Голосовое' : 'Кружок'}-${Date.now()}.${ext}`, seconds);
+      const asset = pendingAsset.current ?? await storeMedia(result, mode, `${mode === 'voice' ? 'Голосовое' : 'Кружок'}-${Date.now()}.${ext}`, seconds);
       if (!alive.current || token !== generation.current) return;
-      complete.current(asset); setBlob(null); setPhase('idle'); phaseRef.current = 'idle';
+      pendingAsset.current = asset;
+      await complete.current(asset);
+      if (!alive.current || token !== generation.current) return;
+      pendingAsset.current = null; setBlob(null); setPhase('idle'); phaseRef.current = 'idle';
     } catch (cause) { if (alive.current && token === generation.current) { setError(recordingError(cause)); setPhase('preview'); phaseRef.current = 'preview'; } }
   }
   function stop(send = false) {
@@ -56,7 +62,7 @@ export function useRecorder(onComplete: (asset: MediaAsset) => void, requestStre
   async function start(mode: RecordingKind) {
     if (phaseRef.current !== 'idle') return;
     if (!window.isSecureContext || !window.MediaRecorder || (!requestStream && !navigator.mediaDevices?.getUserMedia)) { setError('Для записи нужен браузер с поддержкой камеры и микрофона и HTTPS.'); return; }
-    const token = ++generation.current;
+    const token = ++generation.current; pendingAsset.current = null;
     setKind(mode); setPhase('requesting'); phaseRef.current = 'requesting'; setError(''); setBlob(null); setDuration(0); setPeaks([]); samples.current = []; elapsed.current = 0; saveOnStop.current = false;
     let obtained: MediaStream | null = null;
     let ownedContext:AudioContext|null=null;
@@ -93,13 +99,13 @@ export function useRecorder(onComplete: (asset: MediaAsset) => void, requestStre
         setDuration(seconds);
         let rms = 0;
         if (analyser) { analyser.getByteTimeDomainData(data); rms = Math.sqrt(data.reduce((sum,value)=>sum+((value-128)/128)**2,0)/data.length); }
-        const amplitude = Math.min(1,rms*5); samples.current.push(amplitude); setLevel(amplitude); setPeaks(samples.current.slice(-64));
+        const amplitude = Math.min(1,rms*5); samples.current.push(amplitude); setLevel(amplitude); setPeaks([...samples.current]);
         if (seconds >= (mode === 'circle' ? 60 : 300)) stop();
       },100);
     } catch (cause) {stopMediaTracks(obtained);void ownedContext?.close().catch(()=>undefined);if (alive.current && token === generation.current) {release();setError(recordingError(cause));setPhase('idle');phaseRef.current='idle';} }
   }
   function pause() { if (recorder.current?.state !== 'recording') return; elapsed.current += performance.now()-lastTick.current; recorder.current.pause(); setPhase('paused'); phaseRef.current='paused'; }
   function resume() { if (recorder.current?.state !== 'paused') return; lastTick.current=performance.now();recorder.current.resume();setPhase('recording');phaseRef.current='recording'; }
-  useEffect(()=>{alive.current=true;function hidden(){if(document.hidden && ['recording','paused'].includes(phaseRef.current)) stop();}document.addEventListener('visibilitychange',hidden);return()=>{alive.current=false;generation.current++;if(recorder.current?.state !== 'inactive') recorder.current?.stop();release();document.removeEventListener('visibilitychange',hidden);};},[]);
+  useEffect(()=>{alive.current=true;function hidden(){if(document.hidden && ['recording','paused'].includes(phaseRef.current)) stop();}document.addEventListener('visibilitychange',hidden);return()=>{alive.current=false;generation.current++;if(pendingAsset.current){discard.current?.(pendingAsset.current);void removeLocalMedia(pendingAsset.current.id).catch(()=>undefined);}if(recorder.current?.state !== 'inactive') recorder.current?.stop();release();document.removeEventListener('visibilitychange',hidden);};},[]);
   return {phase,kind,stream,blob,duration,level,peaks,error,start,stop,pause,resume,cancel,send:()=>{if(blob && phase==='preview')void save(blob,kind,duration,generation.current);}};
 }

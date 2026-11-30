@@ -24,7 +24,7 @@ export function findMoments(moments: Moment[], query: string): Moment[] {
   const words = query.trim().toLocaleLowerCase('ru').split(/\s+/).filter(Boolean);
   if (!words.length) return moments;
   return moments.filter(moment => {
-    const text = [moment.message, moment.reason, moment.response].join('\n').toLocaleLowerCase('ru');
+    const text = [moment.message, moment.reason, moment.response, ...(moment.messages?.flatMap(message => message.media?.map(asset => asset.name) || []) ?? [])].join('\n').toLocaleLowerCase('ru');
     return words.every(word => text.includes(word));
   });
 }

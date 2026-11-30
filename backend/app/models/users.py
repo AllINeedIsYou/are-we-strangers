@@ -17,6 +17,8 @@ class Users(Base):
 
     username: Mapped[str] = mapped_column(String(32),unique=True)
 
+    avatar_url:Mapped[str|None]=mapped_column(String(255))
+
     bio:Mapped[str|None]=mapped_column(String(500))
 
     birthday:Mapped[date|None]=mapped_column(Date)

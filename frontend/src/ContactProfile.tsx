@@ -1,30 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
-import { Archive, ArrowLeft, Bell, BellOff, BookOpen, Bookmark, ChevronRight, Clock3, Copy, Check, File, Image, Link, MessageCircle, Mic, Phone, Search, UserRound, Video, X } from 'lucide-react';
+import { Archive, ArrowLeft, Bell, BellOff, BookOpen, Bookmark, ChevronRight, Clock3, Copy, Check, MessageCircle, Phone, Search, UserRound, Video, X } from 'lucide-react';
 import Avatar from './Avatar';
-import MediaView, { useMediaURL } from './MediaView';
+import MediaView from './MediaView';
+import ProfileMaterials from './ProfileMaterials';
+import { filterMaterials, materialCount, type ProfileMaterial, type ProfileTab } from './profileMaterialData';
 import type { Chat, DemoState, MediaAsset } from './domain';
 import { profileBirthday } from './profile';
+import useChatMedia from './useChatMedia';
+import { toMediaAsset } from './mediaApi';
 
-type ProfileTab = 'media' | 'files' | 'links' | 'voice' | 'gif';
 type StoryTab = 'moments' | 'questions' | 'chapters' | 'archive';
 type NotificationSettings = { muted: boolean | undefined; busy: boolean; error: string; onChange: (muted: boolean) => Promise<boolean>; onRetry: () => void };
-const tabs: [ProfileTab, string][] = [['media','Медиа'],['files','Файлы'],['links','Ссылки'],['voice','Голосовые'],['gif','GIF']];
+const tabs: [ProfileTab, string][] = [['media','Медиа'],['files','Файлы'],['links','Ссылки'],['voice','Аудиосообщения'],['gif','GIF']];
 
-function MediaTile({asset,onOpen}:{asset:MediaAsset;onOpen:()=>void}) {
-  const {url,missing}=useMediaURL(asset.id);
-  return <button className="profile-media-tile" onClick={onOpen} aria-label={`Открыть: ${asset.name}`}>
-    {url ? asset.kind==='photo'?<img src={url} alt="" loading="lazy"/>:<video src={url} muted playsInline preload="metadata"/> : <Image/>}
-    {asset.kind!=='photo'&&<span><Video size={13}/>{asset.duration?`${Math.floor(asset.duration/60)}:${String(Math.floor(asset.duration%60)).padStart(2,'0')}`:'Видео'}</span>}
-    {missing&&<small>Файл недоступен</small>}
-  </button>;
-}
 function MediaPreview({asset,onClose}:{asset:MediaAsset;onClose:()=>void}) {
   const dialog=useRef<HTMLDialogElement>(null);
   useEffect(()=>{const node=dialog.current!;node.showModal();return()=>node.close();},[]);
   return <dialog ref={dialog} className="profile-media-preview glass" aria-label={asset.name} onCancel={onClose} onClick={e=>{if(e.target===dialog.current)onClose();}}><header><span>{asset.name}</span><button aria-label="Закрыть медиа" onClick={onClose}><X/></button></header><MediaView asset={asset}/></dialog>;
 }
-export default function ContactProfile({open,chat,state,serverChapterCount,onClose,onStory,onCall,onSearch,notifications}:{open:boolean;chat:Chat;state:DemoState;serverChapterCount?:number;onClose:()=>void;onStory:(tab:StoryTab)=>void;onCall:()=>void;onSearch:()=>void;notifications?:NotificationSettings}) {
+export default function ContactProfile({open,chat,state,serverChapterCount,onClose,onStory,onCall,onSearch,notifications,onExpired,ownName}:{ownName?:string;open:boolean;chat:Chat;state:DemoState;serverChapterCount?:number;onClose:()=>void;onStory:(tab:StoryTab)=>void;onCall:()=>void;onSearch:()=>void;notifications?:NotificationSettings;onExpired?:()=>void}) {
   const [tab,setTab]=useState<ProfileTab>('media');
+  const remote=useChatMedia(chat.serverId,tab,open,onExpired);
   const [details,setDetails]=useState<'about'|'story'>('about');
   const [compact,setCompact]=useState(false);
   const [preview,setPreview]=useState<MediaAsset|null>(null);
@@ -34,10 +30,18 @@ export default function ContactProfile({open,chat,state,serverChapterCount,onClo
   const scroller=useRef<HTMLDivElement>(null);
   useEffect(()=>{if(open){const frame=requestAnimationFrame(()=>back.current?.focus({preventScroll:true}));return()=>cancelAnimationFrame(frame);}},[open]);
   const messages=state.messages.filter(message=>message.chatId===chat.id&&!message.kind);
-  const assets=Array.from(new Map(messages.flatMap(message=>message.media||[]).map(asset=>[asset.id,asset])).values());
-  const isGif=(asset:MediaAsset)=>asset.mime==='image/gif';
-  const displayed=assets.filter(asset=>tab==='media'?['photo','video','circle'].includes(asset.kind)&&!isGif(asset):tab==='files'?asset.kind==='file':tab==='voice'?asset.kind==='voice':tab==='gif'?isGif(asset):false);
-  const links=Array.from(new Set(messages.flatMap(message=>message.text.match(/https?:\/\/[^\s<>]+/g)||[]))).map(url=>url.replace(/[.,!?;]+$/,''));
+  const author = (message: typeof messages[number] | undefined) => message ? message.own ? ownName || 'Вы' : chat.name : undefined;
+  const materials: ProfileMaterial[] = chat.serverId ? remote.items.flatMap<ProfileMaterial>(item => {
+    const message = messages.find(message => message.serverId === item.message_id);
+    const common = { createdAt: item.created_at, text: message?.text, author: author(message) };
+    return item.media ? [{ ...common, id: `media-${item.attachment_id ?? item.message_id}-${item.media.id}`, asset: toMediaAsset(item.media) }]
+      : [...new Set(item.links || [])].map((url, index) => ({ ...common, id: `link-${item.message_id}-${index}`, url }));
+  }) : messages.flatMap<ProfileMaterial>(message => {
+    const common = { createdAt: message.createdAt, text: message.text, author: author(message) };
+    return tab === 'links' ? [...new Set(message.text.match(/https?:\/\/[^\s<>]+/gi) || [])].map((url, index) => ({ ...common, id: `${message.id}-${index}`, url: url.replace(/[.,!?;]+$/, '') }))
+      : (message.media || []).map(asset => ({ ...common, id: `${message.id}-${asset.id}`, asset }));
+  });
+  const visibleMaterialCount = filterMaterials(materials, tab).length;
   const momentCount=state.moments.filter(moment=>moment.chatId===chat.id).length;
   const chapterCount=serverChapterCount ?? state.chapters.filter(chapter=>chapter.chatId===chat.id).length;
   const status=chat.serverId ? chat.username || 'Собеседник' : chat.online?'В сети':'был(а) недавно';
@@ -72,17 +76,18 @@ export default function ContactProfile({open,chat,state,serverChapterCount,onClo
             </div>
           </div>
         </section>
-        <div className="profile-tabs" role="tablist" aria-label="Материалы переписки">{tabs.map(([key,label])=><button key={key} id={`profile-tab-${key}`} role="tab" aria-selected={key===tab} aria-controls="profile-tab-content" tabIndex={key===tab?0:-1} onClick={()=>setTab(key)} onKeyDown={event=>{const index=tabs.findIndex(([item])=>item===tab);if(event.key==='ArrowRight'||event.key==='ArrowLeft'){event.preventDefault();const next=tabs[(index+(event.key==='ArrowRight'?1:tabs.length-1))%tabs.length][0];setTab(next);document.getElementById(`profile-tab-${next}`)?.focus();}}}>{label}</button>)}</div>
+        <section className="profile-material-section" aria-label="Вложения и ссылки">{visibleMaterialCount > 0 && <p className="profile-material-count">{visibleMaterialCount}{chat.serverId && remote.hasMore ? '+' : ''} {materialCount(tab, visibleMaterialCount)}</p>}<div className="profile-tabs" role="tablist" aria-label="Материалы переписки">{tabs.map(([key,label])=><button key={key} id={`profile-tab-${key}`} role="tab" aria-selected={key===tab} aria-controls="profile-tab-content" tabIndex={key===tab?0:-1} onClick={()=>setTab(key)} onKeyDown={event=>{const index=tabs.findIndex(([item])=>item===tab);if(event.key==='ArrowRight'||event.key==='ArrowLeft'){event.preventDefault();const next=tabs[(index+(event.key==='ArrowRight'?1:tabs.length-1))%tabs.length][0];setTab(next);document.getElementById(`profile-tab-${next}`)?.focus();}}}>{label}</button>)}</div>
         <div key={tab} id="profile-tab-content" className="profile-tab-content" role="tabpanel" aria-labelledby={`profile-tab-${tab}`}>
-          {tab==='links'?links.length?<div className="profile-links">{links.map(url=><a href={url} key={url} target="_blank" rel="noopener noreferrer"><Link/><span>{url}</span><ChevronRight/></a>)}</div>:<ProfileEmpty icon="links" text="Здесь будут ссылки из переписки"/>:displayed.length?<div className={tab==='media'||tab==='gif'?'profile-media-grid':'profile-files'}>{displayed.map(asset=>tab==='media'||tab==='gif'?<MediaTile key={asset.id} asset={asset} onOpen={()=>setPreview(asset)}/>:<div key={asset.id}><MediaView asset={asset}/></div>)}</div>:<ProfileEmpty icon={tab} text={tab==='voice'?'Здесь будут голосовые сообщения':tab==='files'?'Здесь будут файлы из переписки':tab==='gif'?'Здесь будут GIF из переписки':'Здесь будут ваши фотографии и видео'}/>}
-        </div>
+          {chat.serverId&&remote.loading&&!remote.items.length&&<p className="muted" role="status">Загружаем материалы…</p>}
+          {chat.serverId&&remote.error&&<p className="history-error" role="alert">{remote.error} <button className="text-button" onClick={()=>void remote.retry()}>Повторить</button></p>}
+          {(!chat.serverId || remote.items.length > 0 || !remote.loading && !remote.error) && <ProfileMaterials tab={tab} items={materials} onOpen={setPreview} />}
+          {chat.serverId&&remote.hasMore&&<button className="secondary" disabled={remote.loading} onClick={()=>void remote.more()}>{remote.loading?'Загружаем…':'Показать ещё'}</button>}
+        </div></section>
       </div>
     </div>
     {preview&&<MediaPreview asset={preview} onClose={()=>setPreview(null)}/>}
   </section>;
 }
-function ProfileEmpty({icon,text}:{icon:ProfileTab;text:string}){const Icon=icon==='voice'?Mic:icon==='files'?File:icon==='links'?Link:Image;return <div className="profile-empty"><Icon/><p>{text}</p></div>;}
-
 function ProfileField({label,value,empty,copyable=false}:{label:string;value?:string;empty:string;copyable?:boolean}){
   const [copied,setCopied]=useState(false);
   const [copyError,setCopyError]=useState(false);

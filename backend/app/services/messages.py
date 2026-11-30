@@ -1,37 +1,69 @@
 from datetime import datetime,timezone
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
-from backend.app.models import Users,Messages
+from backend.app.models import Users,Messages,MediaFile,MessageAttachment
 from backend.app.schemas.messages import CreateMessageRequest, ReadMessagesRequest, EditMessageRequest, \
     DeleteMessagesRequest
 from backend.app.services.chats import get_chat_for_user
 from fastapi import HTTPException
 from backend.app.services.message_visibility import message_visible_to
 
-def create_message(session:Session,user:Users,chat_id:int,data:CreateMessageRequest):
-    chat=get_chat_for_user(session, user, chat_id)
+def _existing_send(session: Session, user_id: int, chat_id: int, data: CreateMessageRequest):
+    if data.client_id is None:
+        return None
+    existing = session.query(Messages).filter(Messages.sender_id == user_id, Messages.client_id == str(data.client_id)).first()
+    if existing is None:
+        return None
+    if (existing.chat_id != chat_id or existing.text != data.text or existing.reply_to_id != data.reply_to_id
+            or [item.media_id for item in existing.attachments] != data.attachment_ids):
+        raise HTTPException(status_code=409, detail="Этот идентификатор отправки уже использован для другого сообщения")
+    existing._created_now = False
+    return existing
 
-    if data.reply_to_id is not None:
-        message_reply=session.query(Messages).filter(Messages.chat_id==chat_id,Messages.id==data.reply_to_id,message_visible_to(user.id)).first()
-        if (message_reply is None):
-           raise HTTPException(status_code=404, detail="Сообщение не найдено")
 
+def create_message(session: Session, user: Users, chat_id: int, data: CreateMessageRequest):
+    owner = user.id
     try:
-        new_message=Messages(
-            chat_id=chat_id,
-            sender_id=user.id,
-            text=data.text,
-            reply_to_id=data.reply_to_id
-        )
-        session.add(new_message)
+        get_chat_for_user(session, user, chat_id)
+        existing = _existing_send(session, owner, chat_id, data)
+        if existing is not None:
+            return existing
+        if data.reply_to_id is not None:
+            reply = session.query(Messages).filter(Messages.chat_id == chat_id, Messages.id == data.reply_to_id,
+                                                   message_visible_to(owner)).first()
+            if reply is None:
+                raise HTTPException(status_code=404, detail="Сообщение не найдено")
+        uploads = session.query(MediaFile).filter(MediaFile.id.in_(data.attachment_ids),
+            MediaFile.uploader_id == owner, MediaFile.chat_id == chat_id).order_by(MediaFile.id).with_for_update().all() if data.attachment_ids else []
+        # A simultaneous retry may have committed while we waited for the upload locks.
+        existing = _existing_send(session, owner, chat_id, data)
+        if existing is not None:
+            session.commit()
+            return existing
+        if len(uploads) != len(data.attachment_ids):
+            raise HTTPException(status_code=404, detail="Вложение не найдено или принадлежит другому чату")
+        if data.attachment_ids and session.query(MessageAttachment.id).filter(MessageAttachment.media_id.in_(data.attachment_ids)).first() is not None:
+            raise HTTPException(status_code=409, detail="Вложение уже отправлено")
+        message = Messages(chat_id=chat_id, sender_id=owner, text=data.text, reply_to_id=data.reply_to_id,
+                           client_id=str(data.client_id) if data.client_id else None)
+        by_id = {item.id: item for item in uploads}
+        message.attachments = [MessageAttachment(media_file=by_id[ident], position=position)
+                               for position, ident in enumerate(data.attachment_ids)]
+        session.add(message)
         session.commit()
-        session.refresh(new_message)
-
-    except SQLAlchemyError:
+        session.refresh(message)
+        message._created_now = True
+        return message
+    except IntegrityError:
+        session.rollback()
+        existing = _existing_send(session, owner, chat_id, data)
+        if existing is not None:
+            return existing
+        raise
+    except (SQLAlchemyError, HTTPException):
         session.rollback()
         raise
-
-    return new_message
 
 def get_chat_messages(session:Session,user:Users,chat_id:int,limit:int=50,before_id: int | None = None,after_id: int | None = None):
     chat = get_chat_for_user(session, user, chat_id)
@@ -87,6 +119,8 @@ def edit_message(session:Session,user:Users,chat_id:int,message_id:int,data:Edit
             raise HTTPException(status_code=403, detail='Редактировать сообщение может только автор')
 
 
+        if not data.text.strip() and not message.attachments:
+            raise HTTPException(status_code=422, detail='Добавь текст или вложение')
         changed=False
         if message.text!=data.text:
             message.text=data.text
@@ -98,7 +132,7 @@ def edit_message(session:Session,user:Users,chat_id:int,message_id:int,data:Edit
         else:
             return chat,message,changed
 
-    except SQLAlchemyError:
+    except (SQLAlchemyError, HTTPException):
         session.rollback()
         raise
 
@@ -204,6 +238,8 @@ def forward_messages(session:Session,user:Users,chat_id:int,source_chat_id:int,m
                 reply_to_id=None,
                 forwarded_from_name=name_for_forwarded_from_name
             )
+            copy_message.attachments = [MessageAttachment(media_file=item.media_file, position=index)
+                                        for index, item in enumerate(message.attachments)]
             session.add(copy_message)
             list_of_copy_message.append(copy_message)
         session.commit()
@@ -218,7 +254,8 @@ def search_chat_messages(session:Session,q:str,user:Users,chat_id:int,before_id:
     q=q.strip()
     if (not q) or len(q)>256:
         raise HTTPException(status_code=422)
-    messages=session.query(Messages).filter(Messages.chat_id==chat.id,message_visible_to(user.id),Messages.text.icontains(q,autoescape=True))
+    messages=session.query(Messages).filter(Messages.chat_id==chat.id,message_visible_to(user.id),or_(Messages.text.icontains(q,autoescape=True),
+        Messages.attachments.any(MessageAttachment.media_file.has(MediaFile.name.icontains(q,autoescape=True)))))
     if before_id is not None:
         messages=messages.filter(Messages.id<before_id)
     messages=messages.order_by(Messages.id.desc()).limit(50).all()

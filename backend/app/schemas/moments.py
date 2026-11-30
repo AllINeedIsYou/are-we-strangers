@@ -2,6 +2,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field,field_validator,ConfigDict
 from datetime import datetime
+from backend.app.schemas.media import MediaResponse
 
 
 class MomentCreateRequest(BaseModel):
@@ -36,6 +37,7 @@ class MessageMomentResponse(BaseModel):
     source_message_id:int
     message_created_at:datetime
     text:str
+    media:list[MediaResponse]=Field(default_factory=list)
 
 class MomentAndMessagesResponse(BaseModel):
     moment:MomentResponse

@@ -29,7 +29,8 @@ import { chapterBoundaries, placeChapterBoundaries, type ChapterBoundary } from 
 import ChatListDivider, { loadChatListWidth, maxChatListWidth, saveChatListWidth } from './ChatListDivider';
 import ConversationSearch from './ConversationSearch';
 import { animateMessageDeletion } from './deletionAnimation';
-import { fileKind, storeMedia } from './mediaStore';
+import { fileKind, storeMedia, loadMedia, removeLocalMedia } from './mediaStore';
+import { mediaApi, avatarAsset } from './mediaApi';
 import AuthForm from './AuthForm';
 import CenteredAuth from './CenteredAuth';
 import AccountSettings from './AccountSettings';
@@ -121,6 +122,13 @@ export default function App() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachment, setAttachment] = useState<{ chatId: string; items: MediaAsset[] } | null>(null);
   const [preparingFiles, setPreparingFiles] = useState(false);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [uploadLabel, setUploadLabel] = useState('');
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const mediaLock = useRef(false);
+  const mediaAbort = useRef(new AbortController());
+  const uploadedFiles = useRef(new Map<string, MediaAsset>());
+  const sendKeys = useRef(new Map<string, string>());
   const fileGeneration = useRef(0);
   const [recordingActive,setRecordingActive]=useState(false);
   const recordSlot=useRef<HTMLDivElement>(null);
@@ -335,9 +343,15 @@ export default function App() {
     fileGeneration.current += 1; setPreparingFiles(false);
     if (!account) { setStage('intro'); setDemoOwner(null); setDemoState(initialState()); setAvatar(undefined); return; }
     setDemoState(loadDemo(account.id)); setDemoOwner(account.id); setStage('chat');
-    try { setAvatar(JSON.parse(localStorage.getItem(`aws.avatar.user.${account.id}`) || 'null') || undefined); }
-    catch { setAvatar(undefined); }
+    setAvatar(avatarAsset(account.avatar_url));
   }, [account?.id]);
+  useEffect(() => {
+    const controller = new AbortController(); mediaAbort.current = controller;
+    uploadedFiles.current.clear(); sendKeys.current.clear(); mediaLock.current = false;
+    setMediaBusy(false); setUploadLabel(''); setAvatarBusy(false);
+    return () => controller.abort();
+  }, [account?.id]);
+  useEffect(() => { if (!demoMode) setAvatar(avatarAsset(account?.avatar_url)); }, [account?.avatar_url, demoMode]);
   useEffect(() => {
     if (!pushTarget || !account || demoMode) return;
     if (pushTarget.user_id !== account.id) { setPushTarget(null); return; }
@@ -419,7 +433,7 @@ export default function App() {
     if (node.firstElementChild) observer.observe(node.firstElementChild);
     return () => { node.removeEventListener('scroll', onScroll);node.removeEventListener('wheel',intent);node.removeEventListener('touchmove',intent);observer.disconnect(); };
   }, [stage, chat.id, mobileChat]);
-  useEffect(() => { const element = composer.current; if (element) { element.style.height = 'auto'; element.style.height = `${Math.min(element.scrollHeight, 126)}px`; } }, [draft]);
+  useLayoutEffect(() => { const element = composer.current; if (element) { element.style.height = 'auto'; element.style.height = `${Math.min(element.scrollHeight, 126)}px`; } }, [draft]);
   useEffect(() => () => { if (pulseTimer.current) clearTimeout(pulseTimer.current); if (highlightTimer.current) clearTimeout(highlightTimer.current); }, []);
 
   useEffect(()=>{
@@ -447,10 +461,6 @@ export default function App() {
     setChatId(selected); setMobileChat(true); setMessageSearch(null); setEmojiOpen(false); setMenuOpen(false); setPanel(null);
     if (!demoMode) live.store?.selectChat(selected);
     setState(previous => ({ ...previous, chats: previous.chats.map(item => item.id === selected ? { ...item, unread: 0 } : item) }));
-  }
-  function requireDemo() {
-    if (demoMode) return true;
-    setInlineError('Эта возможность пока доступна в демо. Собеседнику ничего не отправлено.'); return false;
   }
   async function openUser(user: PublicUser) {
     if (openingRef.current || !live.store) return;
@@ -500,9 +510,9 @@ export default function App() {
   }
   async function sendMessage(event?: FormEvent) {
     event?.preventDefault();
-    if (preparingFiles || sending) return;
+    if (preparingFiles || sending || mediaLock.current) return;
     if (!demoMode) {
-      if (!draft.trim() || !live.store || !chat.serverId) return;
+      if ((!draft.trim() && !currentAttachment?.items.length && !editing) || !live.store || !chat.serverId) return;
       if (draft.length > 4096) { setInlineError('В одном сообщении может быть до 4096 символов.'); return; }
       const key = chat.id, text = draft, version = draftVersions.current[key] || 0, owner = account?.id;
       const edit = editing, revision = viewRevision.current;
@@ -513,11 +523,15 @@ export default function App() {
       }
       setInlineError('');
       try {
-        const sent = edit ? await live.store.editText(key, edit.messageId, text) : await live.store.sendText(key, text, replySource?.serverId);
+        const attachments = currentAttachment?.items ?? [];
+        const sent = edit ? await live.store.editText(key, edit.messageId, text) : attachments.length
+          ? await sendServerMedia(attachments, text, replySource?.serverId)
+          : await live.store.sendText(key, text, replySource?.serverId);
         if (!sent || ownerRef.current !== owner || viewRevision.current !== revision) return;
         setDrafts(previous => previous[key] === text && (draftVersions.current[key] || 0) === version ? { ...previous, [key]: edit?.originalDraft || '' } : previous);
         if (edit) setEditing(previous => previous?.messageId === edit.messageId ? null : previous);
         else if (reply) setReplyTo(previous => previous === reply ? null : previous);
+        if (!edit) setAttachment(previous => previous?.chatId === key && previous.items === currentAttachment?.items ? null : previous);
         if (activeChatRef.current === key) {
           if (!edit) {
             followBottom.current = true;
@@ -531,7 +545,7 @@ export default function App() {
           setEmojiOpen(false); composer.current?.focus();
         }
       } catch (error) {
-        if (ownerRef.current === owner && viewRevision.current === revision && activeChatRef.current === key) setInlineError(`${friendlyError(error)}. Текст сохранён в поле ввода. Перед повторной отправкой проверь переписку.`);
+        if (ownerRef.current === owner && viewRevision.current === revision && activeChatRef.current === key) setInlineError(`${friendlyError(error)}. Текст и выбранные файлы сохранены. Можно повторить отправку.`);
       }
       return;
     }
@@ -746,7 +760,6 @@ export default function App() {
     jumpToMessage(message.id);
   }
   async function attachFiles(files: File[]) {
-    if (!requireDemo()) return;
     if (!files.length || preparingFiles) return;
     const originChat = chat.id;
     const token = ++fileGeneration.current;
@@ -764,8 +777,84 @@ export default function App() {
     if (problem) setInlineError(problem);
     else if (existing.length + files.length > 10) setInlineError('К одному сообщению можно приложить до 10 файлов.');
   }
-  function sendRecording(asset: MediaAsset) {
-    if (!requireDemo()) return;
+  async function sendServerMedia(assets: MediaAsset[], text: string, replyId?: number) {
+    if (!account || !chat.serverId || !live.store || mediaLock.current) return false;
+    const owner = account.id, key = chat.id, serverId = chat.serverId, store = live.store, revision = viewRevision.current;
+    const signal = mediaAbort.current.signal;
+    const current = () => !signal.aborted && ownerRef.current === owner && activeChatRef.current === key && viewRevision.current === revision;
+    mediaLock.current = true; setMediaBusy(true);
+    try {
+      const ids: string[] = [];
+      for (let index = 0; index < assets.length; index++) {
+        const asset = assets[index], cacheKey = `${key}:${asset.id}`;
+        if (!current()) return false;
+        setUploadLabel(`Загружаем файл ${index + 1} из ${assets.length}: ${asset.name}`);
+        let uploaded = uploadedFiles.current.get(cacheKey);
+        if (uploaded && uploaded.kind !== asset.kind) { await mediaApi.discard(owner, serverId, uploaded.serverId!, signal); uploadedFiles.current.delete(cacheKey); uploaded = undefined; }
+        if (!uploaded) {
+          const blob = await loadMedia(asset.id);
+          if (!blob) throw new Error('Исходный файл недоступен. Выбери его ещё раз');
+          if (!current()) return false;
+          uploaded = await mediaApi.upload(owner, serverId, blob, asset.kind, asset.name, signal);
+          if (!current()) {
+            if (!signal.aborted) void mediaApi.discard(owner, serverId, uploaded.serverId!, signal).catch(()=>undefined);
+            return false;
+          }
+          uploadedFiles.current.set(cacheKey, uploaded);
+        }
+        ids.push(uploaded.serverId!);
+      }
+      if (!current()) return false;
+      const requestKey = JSON.stringify([key, text, replyId, ids]);
+      let clientId = sendKeys.current.get(requestKey);
+      if (!clientId) { clientId = crypto.randomUUID(); sendKeys.current.set(requestKey, clientId); }
+      setUploadLabel('Отправляем сообщение…');
+      const sent = await store.sendText(key, text, replyId, ids, clientId);
+      if (sent) {
+        sendKeys.current.delete(requestKey);
+        for (const asset of assets) {
+          uploadedFiles.current.delete(`${key}:${asset.id}`);
+          void removeLocalMedia(asset.id).catch(() => undefined);
+        }
+      }
+      return sent;
+    } catch (error) {
+      if (ownerRef.current === owner && error instanceof ApiError && error.status === 401) clearUser();
+      throw error;
+    } finally {
+      if (ownerRef.current === owner) { mediaLock.current = false; setMediaBusy(false); setUploadLabel(''); }
+    }
+  }
+  async function discardAttachment(asset: MediaAsset) {
+    if (mediaLock.current) return;
+    const key = `${chat.id}:${asset.id}`, owner = account?.id;
+    const uploaded = uploadedFiles.current.get(key);
+    if (uploaded?.serverId && chat.serverId && owner) {
+      try { await mediaApi.discard(owner, chat.serverId, uploaded.serverId, mediaAbort.current.signal); }
+      catch (error) { if (ownerRef.current === owner && !(error instanceof ApiError && error.status === 409)) { setInlineError(friendlyError(error)); return; } }
+      uploadedFiles.current.delete(key);
+    }
+    if (ownerRef.current === owner) {
+      setAttachment(previous => previous ? { ...previous, items: previous.items.filter(item => item.id !== asset.id) } : null);
+      if (!demoMode) void removeLocalMedia(asset.id).catch(() => undefined);
+    }
+  }
+  function discardRecording(asset: MediaAsset) {
+    if (!account || !chat.serverId || demoMode) return;
+    const cacheKey = `${chat.id}:${asset.id}`, uploaded = uploadedFiles.current.get(cacheKey);
+    uploadedFiles.current.delete(cacheKey);
+    if (uploaded?.serverId && ownerRef.current === account.id) void mediaApi.discard(account.id, chat.serverId, uploaded.serverId, mediaAbort.current.signal).catch(() => undefined);
+  }
+  async function sendRecording(asset: MediaAsset) {
+    if (!demoMode) {
+      const key = chat.id, owner = account?.id;
+      if (!await sendServerMedia([asset], '', replySource?.serverId)) throw new Error('Не удалось отправить запись');
+      if (ownerRef.current !== owner || activeChatRef.current !== key) return;
+      setReplyTo(null); followBottom.current = true;
+      try { if (live.store?.getSnapshot().history[key]?.range) await live.store.returnToLatest(key); } catch { /* The recording is already sent. */ }
+      requestAnimationFrame(() => { if (scroll.current && activeChatRef.current === key) scroll.current.scrollTop = scroll.current.scrollHeight; });
+      return;
+    }
     followBottom.current=true;scrollIntent.current=0;
     const message: Message = { id: id(), chatId: chat.id, own: true, time: timeNow(), text: '', media: [asset], ...(replyTo ? { replyTo } : {}) };
     const origin=asset.kind==='circle'?document.querySelector('.record-circle')?.getBoundingClientRect():undefined;
@@ -777,12 +866,38 @@ export default function App() {
   }
   async function saveAvatar(image:Blob) {
     if (!account) return;
+    if (!demoMode) {
+      const owner = account.id; setAvatarBusy(true);
+      try {
+        const updated = await mediaApi.avatar(owner, image, mediaAbort.current.signal);
+        if (ownerRef.current !== owner) return;
+        acceptUser(updated); setCropFile(null);
+      } catch (error) {
+        if (ownerRef.current === owner && error instanceof ApiError && error.status === 401) clearUser();
+        throw error;
+      } finally { if (ownerRef.current === owner) setAvatarBusy(false); }
+      return;
+    }
     const generation = fileGeneration.current;
     const asset=await storeMedia(image,'photo','avatar.jpg');
     if (generation !== fileGeneration.current) return;
     setAvatar(asset);
     try{localStorage.setItem(`aws.avatar.user.${account.id}`,JSON.stringify(asset));}catch{setStorageError(true);}
     setCropFile(null);
+  }
+  async function removeAvatar() {
+    if (!account || avatarBusy) return;
+    if (demoMode) { setAvatar(undefined); localStorage.removeItem(`aws.avatar.user.${account.id}`); return; }
+    const owner = account.id; setAvatarBusy(true); setAccountError('');
+    try {
+      const updated = await mediaApi.avatar(owner, null, mediaAbort.current.signal);
+      if (ownerRef.current === owner) acceptUser(updated);
+    } catch (error) {
+      if (ownerRef.current === owner) {
+        if (error instanceof ApiError && error.status === 401) clearUser();
+        else setAccountError(friendlyError(error));
+      }
+    } finally { if (ownerRef.current === owner) setAvatarBusy(false); }
   }
   function openForward(ids: string[]) {
     setInlineError('');
@@ -895,7 +1010,7 @@ export default function App() {
       </aside>
       {wide && !panel && <ChatListDivider width={sidebarWidth} maximum={maximumChatListWidth} onResize={resizeChatList} />}
       {!chat.id ? <section className="conversation live-empty"><Brand /><p>{live.loading ? 'Загружаем твои разговоры…' : 'С кем начнётся твоя история?'}</p><button className="secondary glass" onClick={() => setModal('new-chat')}>Начать разговор</button></section> : <section ref={conversation} className={`conversation ${selectedIds.length?'is-selecting':''} ${contactOpen?'contact-is-open':''}`} aria-label={`Переписка: ${chat.name}`}>
-        <div className="chat-surface" inert={contactVisible}><header className="conversation-header"><IconButton label="Назад к чатам" className="mobile-back back-button" onClick={() => { setMobileChat(false); setPanel(null); }}><ArrowLeft /></IconButton><button ref={contactButton} className="contact-button plain glass" disabled={recordingActive} onClick={openContact} aria-label={`Открыть профиль: ${chat.name}`}><span className="avatar">{chat.initial}</span><span><strong>{chat.name}</strong><span className="status">{chat.serverId ? chat.username : chat.online ? <><i />В сети</> : 'был(а) недавно'}</span></span></button><div className="header-actions glass"><IconButton label="Позвонить" onClick={() => setModal('calls')}><Phone /></IconButton><IconButton label="Поиск в переписке" onClick={() => setMessageSearch(value => value === null ? '' : null)}><Search /></IconButton><div className="menu-wrap"><IconButton label="Меню разговора" onClick={() => setMenuOpen(value => !value)}><MoreHorizontal /></IconButton>{menuOpen && <><button className="menu-scrim" aria-label="Закрыть меню" onClick={() => setMenuOpen(false)} /><div className="dropdown glass"><button onClick={()=>{setMessageSearch('');setMenuOpen(false);}}><Search/>Поиск в переписке</button><button onClick={() => { setPanel('moments'); setMenuOpen(false); }}><Bookmark />Сохранённые моменты</button><button onClick={() => { setPanel('questions'); setMenuOpen(false); }}><Clock3 />Вопрос на будущее</button><button onClick={() => { setPanel('chapters'); setMenuOpen(false); }}><ArrowUpRight />Главы</button>{!demoMode && <><button onClick={() => { setPanel('archive'); setMenuOpen(false); }}><Archive />Архив истории</button>{recordArchiveAction('chat', chat.serverId!, archivedChatIds.has(chat.serverId!))}</>}</div></>}</div></div>{selectedIds.length>0&&<IconButton label="Завершить выбор сообщений" className="selection-done" onClick={()=>setSelectedIds([])}><Check/></IconButton>}</header>
+        <div className="chat-surface" inert={contactVisible} onDragOver={event=>{if(event.dataTransfer.types.includes('Files'))event.preventDefault();}} onDrop={event=>{if(event.dataTransfer.files.length){event.preventDefault();if(!mediaBusy&&!recordingActive&&!editing)void attachFiles(Array.from(event.dataTransfer.files));}}}><header className="conversation-header"><IconButton label="Назад к чатам" className="mobile-back back-button" onClick={() => { setMobileChat(false); setPanel(null); }}><ArrowLeft /></IconButton><button ref={contactButton} className="contact-button plain glass" disabled={recordingActive} onClick={openContact} aria-label={`Открыть профиль: ${chat.name}`}><Avatar initial={chat.initial} asset={chat.avatar}/><span><strong>{chat.name}</strong><span className="status">{chat.serverId ? chat.username : chat.online ? <><i />В сети</> : 'был(а) недавно'}</span></span></button><div className="header-actions glass"><IconButton label="Позвонить" onClick={() => setModal('calls')}><Phone /></IconButton><IconButton label="Поиск в переписке" onClick={() => setMessageSearch(value => value === null ? '' : null)}><Search /></IconButton><div className="menu-wrap"><IconButton label="Меню разговора" onClick={() => setMenuOpen(value => !value)}><MoreHorizontal /></IconButton>{menuOpen && <><button className="menu-scrim" aria-label="Закрыть меню" onClick={() => setMenuOpen(false)} /><div className="dropdown glass"><button onClick={()=>{setMessageSearch('');setMenuOpen(false);}}><Search/>Поиск в переписке</button><button onClick={() => { setPanel('moments'); setMenuOpen(false); }}><Bookmark />Сохранённые моменты</button><button onClick={() => { setPanel('questions'); setMenuOpen(false); }}><Clock3 />Вопрос на будущее</button><button onClick={() => { setPanel('chapters'); setMenuOpen(false); }}><ArrowUpRight />Главы</button>{!demoMode && <><button onClick={() => { setPanel('archive'); setMenuOpen(false); }}><Archive />Архив истории</button>{recordArchiveAction('chat', chat.serverId!, archivedChatIds.has(chat.serverId!))}</>}</div></>}</div></div>{selectedIds.length>0&&<IconButton label="Завершить выбор сообщений" className="selection-done" onClick={()=>setSelectedIds([])}><Check/></IconButton>}</header>
         {messageSearch !== null && <><ConversationSearch key={`${account.id}:${chat.id}`} query={messageSearch} onQuery={setMessageSearch} messages={messages} chat={chat} ownName={name} ownAvatar={avatar} onNavigate={id=>{void navigateSearch(id);}} onClose={closeSearch} store={demoMode?null:live.store} ownId={account.id} onExpired={clearUser}/>{!demoMode && <span className="search-scope-label" role={searchNavigating?'status':undefined}>{searchNavigating?'Загружаем участок переписки…':'Поиск по всей переписке'}</span>}</>}
 
         {pinned.length > 0 && <div className="pinned-bar glass">
@@ -940,21 +1055,21 @@ export default function App() {
           {selectedIds.length>0?<div className="selection-dock" aria-label="Действия с выбранными сообщениями"><IconButton label="Удалить выбранные сообщения" disabled={deleting} className="glass round" onClick={()=>requestDelete([...selectedIds])}><Trash2/></IconButton><span className="selection-count">Выбрано: {selectedIds.length}{!demoMode && selectedIds.length === 100 ? ' · максимум 100' : ''}</span><div className="selection-dock-actions"><IconButton label="Копировать выбранные сообщения" onClick={()=>void copyMessages(selectedIds)}><Copy/></IconButton><IconButton label="Сохранить выбранные сообщения в момент" onClick={()=>openMoment([...selectedIds])}><Bookmark/></IconButton><IconButton label="Переслать выбранные сообщения" disabled={forwarding} className="glass round" onClick={()=>openForward([...selectedIds])}><Forward/></IconButton></div></div>:<>
 
           {(replyPreview || editing) && <div className={editing ? 'composer-context' : 'composer-context composer-context-reply'}>{editing ? <SquarePen size={19} /> : <Reply size={19} />}<span><strong>{editing ? 'Редактирование сообщения' : replyPreview!.author}</strong><span>{editing ? state.messages.find(item => item.id === editing.messageId)?.text : replyPreview!.text}</span></span><IconButton label={editing ? 'Отменить редактирование' : 'Отменить ответ'} onClick={() => { cancelEdit(); setReplyTo(null); }}><X size={18} /></IconButton></div>}
-          {currentAttachment && <div className="pending-media">{currentAttachment.items.map(asset => <div className="pending-item" key={asset.id}><Paperclip size={14} /><span>{asset.name}</span><IconButton label={`Убрать файл: ${asset.name}`} onClick={() => setAttachment(previous => previous ? { ...previous, items: previous.items.filter(item => item.id !== asset.id) } : null)}><X size={14} /></IconButton></div>)}</div>}
-          {preparingFiles && <p className="preparing-files" role="status">Подготавливаем файлы…</p>}
+          {currentAttachment && <div className="pending-media">{currentAttachment.items.map(asset => <div className="pending-item" key={asset.id}><Paperclip size={14} /><span>{asset.name}</span>{asset.kind!=='file'&&<button type="button" className="text-button" disabled={mediaBusy} onClick={()=>setAttachment(previous=>previous?{...previous,items:previous.items.map(item=>item.id===asset.id?{...item,kind:'file'}:item)}:null)}>Как файл</button>}<IconButton label={`Убрать файл: ${asset.name}`} disabled={mediaBusy} onClick={() => void discardAttachment(asset)}><X size={14} /></IconButton></div>)}</div>}
+          {(preparingFiles || mediaBusy) && <p className="preparing-files" role="status">{uploadLabel || 'Подготавливаем файлы…'}</p>}
           <form className="composer" onSubmit={sendMessage}>
-            <input type="file" ref={fileInput} hidden multiple onChange={event => { const files = Array.from(event.target.files || []); event.target.value = ''; void attachFiles(files); }} />
-            <IconButton label="Прикрепить фото или файл" className="glass round attach-button" disabled={!demoMode || preparingFiles || !!editing || recordingActive} onClick={() => fileInput.current?.click()}><Paperclip /></IconButton>
-            <div ref={recordSlot} className="composer-input glass"><textarea disabled={recordingActive} ref={composer} rows={1} aria-label="Написать сообщение" placeholder="Сообщение..." value={draft} maxLength={demoMode ? 5000 : 4096} onChange={event => { draftVersions.current[chat.id] = (draftVersions.current[chat.id] || 0) + 1; setDrafts(previous => ({ ...previous, [chat.id]: event.target.value })); }} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); sendMessage(); } }} />
+            <input type="file" ref={fileInput} hidden multiple onChange={event => { const input = event.currentTarget; const files = Array.from(input.files || []); void attachFiles(files).finally(() => { input.value = ''; }); }} />
+            <IconButton label="Прикрепить фото или файл" className="glass round attach-button" disabled={preparingFiles || mediaBusy || !!editing || recordingActive || !demoMode&&!chat.serverId} onClick={() => fileInput.current?.click()}><Paperclip /></IconButton>
+            <div ref={recordSlot} className="composer-input glass"><textarea disabled={recordingActive || mediaBusy} ref={composer} rows={1} aria-label="Написать сообщение" placeholder="Сообщение..." value={draft} maxLength={demoMode ? 5000 : 4096} onPaste={event=>{const files=Array.from(event.clipboardData.files);if(files.length&&!editing){event.preventDefault();void attachFiles(files);}}} onChange={event => { draftVersions.current[chat.id] = (draftVersions.current[chat.id] || 0) + 1; setDrafts(previous => ({ ...previous, [chat.id]: event.target.value })); }} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); sendMessage(); } }} />
               <div className="emoji-wrap"><IconButton disabled={recordingActive} label="Добавить эмодзи" onClick={() => setEmojiOpen(value => !value)}><Smile /></IconButton>{emojiOpen && <div className="emoji-picker glass">{['🤍', '🖤', '❤️', '🙂', '✨', '🎧', '🫂', '🌙'].map(emoji => <button key={emoji} type="button" onClick={() => { setDrafts(previous => ({ ...previous, [chat.id]: draft + emoji })); setEmojiOpen(false); composer.current?.focus(); }}>{emoji}</button>)}</div>}</div>
             </div>
-            {draft.trim() || currentAttachment?.items.length || editing ? <IconButton label={editing ? 'Сохранить изменения' : 'Отправить сообщение'} className="glass red-glass round send-button" type="submit" disabled={preparingFiles || sending}>{editing ? <Check /> : <Send />}</IconButton> : <RecordingControl key={chat.id} slot={recordSlot} scene={conversation} disabled={!demoMode || preparingFiles} onActive={setRecordingActive} onComplete={sendRecording}/>}
+            {draft.trim() || currentAttachment?.items.length || editing ? <IconButton label={editing ? 'Сохранить изменения' : 'Отправить сообщение'} className="glass red-glass round send-button" type="submit" disabled={preparingFiles || mediaBusy || sending}>{editing ? <Check /> : <Send />}</IconButton> : <RecordingControl key={chat.id} slot={recordSlot} scene={conversation} disabled={preparingFiles || mediaBusy || !demoMode&&!chat.serverId} onActive={setRecordingActive} onComplete={sendRecording} onDiscard={discardRecording}/>}
           </form>
-          {!demoMode && <p className="live-composer-note" role="status">{sending ? 'Отправляем…' : 'Фото и записи подключим следующим этапом'}</p>}
+          {!demoMode && sending && <p className="live-composer-note" role="status">Отправляем…</p>}
           </>}
           {inlineError && !forwardIds && <p className="composer-feedback" role="alert">{inlineError}<button aria-label="Закрыть сообщение об ошибке" onClick={()=>setInlineError('')}><X size={14}/></button></p>}
         </div></div>
-        {contactVisible&&<ContactProfile key={chat.id} open={contactOpen} chat={chat} state={state} serverChapterCount={demoMode ? undefined : chapterCards.length + Number(chapterStarts.some(chapter => chapter.id.startsWith('initial-')))} notifications={demoMode||!chat.serverId?undefined:{muted:notifications.chatIds===null?undefined:notifications.chatIds.includes(chat.serverId),busy:!!notifications.busy[chat.serverId],error:notifications.errors[chat.serverId]||notifications.error,onChange:muted=>live.store!.notifications.set(chat.serverId!,muted),onRetry:()=>{void live.store?.notifications.retry();}}} onClose={()=>setContactOpen(false)} onStory={setPanel} onCall={()=>setModal('calls')} onSearch={()=>{setContactOpen(false);setMessageSearch('');setTimeout(()=>conversation.current?.querySelector<HTMLInputElement>('.conversation-search input')?.focus(),500);}}/>}
+        {contactVisible&&<ContactProfile key={chat.id} ownName={name} open={contactOpen} chat={chat} state={state} onExpired={clearUser} serverChapterCount={demoMode ? undefined : chapterCards.length + Number(chapterStarts.some(chapter => chapter.id.startsWith('initial-')))} notifications={demoMode||!chat.serverId?undefined:{muted:notifications.chatIds===null?undefined:notifications.chatIds.includes(chat.serverId),busy:!!notifications.busy[chat.serverId],error:notifications.errors[chat.serverId]||notifications.error,onChange:muted=>live.store!.notifications.set(chat.serverId!,muted),onRetry:()=>{void live.store?.notifications.retry();}}} onClose={()=>setContactOpen(false)} onStory={setPanel} onCall={()=>setModal('calls')} onSearch={()=>{setContactOpen(false);setMessageSearch('');setTimeout(()=>conversation.current?.querySelector<HTMLInputElement>('.conversation-search input')?.focus(),500);}}/>}
       </section>}
       {panel && <dialog ref={historyDialog} className={`history-panel ${panel === 'archive' ? 'history-archive-panel' : ''} ${contactOpen?'profile-history':''} ${historyClosing?'history-closing':''}`} aria-label={historyChapter ? 'История главы' : 'История знакомства'} onCancel={event => {event.preventDefault();if (historyChapter) closeChapterHistory(); else closeHistory();}} onClick={event => { if (event.target === historyDialog.current) closeHistory(); }}>
         <header><div><span className="eyebrow">ВЫ И {chat.name.toLocaleUpperCase('ru')}</span><h2>{historyChapter ? 'История главы' : panel === 'archive' ? 'Архив' : 'История знакомства'}</h2></div>
@@ -1082,8 +1197,8 @@ export default function App() {
     {modal === 'profile' && account && <Modal title="Профиль" className="profile-dialog" onClose={closeModal}>
       <Avatar asset={avatar} initial={name.slice(0,1).toLocaleUpperCase('ru')} className="profile-avatar" />
       <input type="file" ref={avatarInput} hidden accept="image/*" onChange={event => { const file=event.target.files?.[0];event.target.value='';if(file)setCropFile(file); }} />
-      <div className="avatar-actions"><button className="secondary" onClick={() => avatarInput.current?.click()}>{avatar ? 'Изменить аватар' : 'Добавить аватар'}</button>{avatar && <button className="text-button" onClick={() => { setAvatar(undefined);try{localStorage.removeItem(`aws.avatar.user.${account.id}`);}catch{/* in memory */} }}>Убрать</button>}</div>
-      <div className="profile-account-data"><small>Аватар пока сохраняется только в этом браузере.</small></div>
+      <div className="avatar-actions"><button className="secondary" disabled={avatarBusy} onClick={() => avatarInput.current?.click()}>{avatar ? 'Изменить аватар' : 'Добавить аватар'}</button>{avatar && <button className="text-button" disabled={avatarBusy} onClick={() => void removeAvatar()}>Убрать</button>}</div>
+      <div className="profile-account-data"><small>{avatarBusy ? 'Сохраняем аватар…' : demoMode ? 'Аватар демо хранится в этом браузере.' : 'Аватар виден собеседникам и сохраняется на всех устройствах.'}</small>{accountError&&<p className="auth-error" role="alert">{accountError}</p>}</div>
       <ProfileEditor key={account.id} user={account} onUpdate={acceptUser} onExpired={clearUser} />
     </Modal>}
     {modal === 'calls' && <Modal title="Звонки" onClose={closeModal}><div className="empty-state"><Phone /><p>Здесь будет голос</p><span>В этом прототипе проверяем вход и переписку. Звонки ещё не подключены.</span></div><button className="secondary full" onClick={closeModal}>Вернуться к разговору</button></Modal>}

@@ -40,8 +40,7 @@ def keys():
 class PushTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        tables = [Users, AuthSession, Chats, Messages, MutedChat, WebPushSubscription]
-        Base.metadata.create_all(self.engine, tables=[model.__table__ for model in tables])
+        Base.metadata.create_all(self.engine)
         self.factory = sessionmaker(self.engine)
         config = SimpleNamespace(enabled=True, WEB_PUSH_PUBLIC_KEY="test-public",
                                  WEB_PUSH_PRIVATE_KEY=SecretStr("test-private"), WEB_PUSH_SUBJECT="mailto:test@example.invalid")

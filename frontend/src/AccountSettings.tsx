@@ -4,7 +4,7 @@ import { ApiError, authApi, friendlyError, type Account } from './authApi';
 import PasswordRecoveryForm from './PasswordRecoveryForm';
 import EmailChangeForm from './EmailChangeForm';
 import PushSettings from './PushSettings';
-import type { PushNotifications } from './pushNotifications';
+import type { PushNotifications } from './deviceDelivery';
 
 type Props = { user: Account; onUpdate: (user: Account) => void; onExpired: () => void; push?: PushNotifications | null };
 

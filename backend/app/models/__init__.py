@@ -11,3 +11,4 @@ from backend.app.models.arhives import ArchivedChat,ArchivedFutureQuestion,Archi
 from backend.app.models.email_change import EmailChanges
 from backend.app.models.notifications import MutedChat
 from backend.app.models.WebPushSubscription import WebPushSubscription
+from backend.app.models.media import MediaFile, MessageAttachment, MomentAttachment

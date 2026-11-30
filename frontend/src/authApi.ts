@@ -6,6 +6,7 @@ export type Account = {
   username: string;
   bio?: string | null;
   birthday?: string | null;
+  avatar_url?: string | null;
   created_at: string;
   phone_verified_at: string | null;
   email_verified_at: string | null;
@@ -32,6 +33,7 @@ export class ApiError extends Error {
 }
 
 const fieldNames: Record<string, string> = {
+  file: 'Файл', kind: 'Тип вложения', 'x-media-user': 'Аккаунт',
   phone: 'Номер телефона', email: 'Почта', new_email: 'Новая почта', verification_token: 'Заявка', name: 'Имя', username: 'Юзернейм',
   password: 'Пароль', new_password: 'Новый пароль', login: 'Логин', code: 'Код', token: 'Ссылка', bio: 'О себе', birthday: 'Дата рождения',
 };
@@ -61,14 +63,15 @@ function errorMessage(payload: unknown, status: number): string {
 }
 
 export async function apiRequest<T>(path: string, body?: unknown, options: { method?: string; signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<T> {
+  const multipart = typeof FormData !== 'undefined' && body instanceof FormData;
   let response: Response;
   try {
     response = await fetch(path, {
       method: options.method || (body === undefined ? 'GET' : 'POST'),
       credentials: 'include',
-      headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...options.headers },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+      headers: { Accept: 'application/json', ...(body === undefined || multipart ? {} : { 'Content-Type': 'application/json' }), ...options.headers },
+      ...(body === undefined ? {} : { body: multipart ? body as FormData : JSON.stringify(body) }),
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(multipart ? 180_000 : 30_000)]) : AbortSignal.timeout(multipart ? 180_000 : 30_000),
     });
   } catch (error) {
     if (options.signal?.aborted) throw error;
@@ -87,7 +90,7 @@ function request<T>(path: string, body?: unknown, options: { method?: string; si
   return apiRequest<T>(`/api/auth${path}`, body, options);
 }
 
-function checkedAccount(user: Account): Account {
+export function checkedAccount(user: Account): Account {
   if (!user || typeof user.id !== 'number' || typeof user.name !== 'string' || typeof user.username !== 'string'
     || typeof user.email !== 'string' || typeof user.phone !== 'string'
     || (user.bio != null && typeof user.bio !== 'string') || (user.birthday != null && typeof user.birthday !== 'string')) {

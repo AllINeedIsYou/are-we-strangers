@@ -12,6 +12,7 @@ class UserResponse(BaseModel):
     email:EmailStr
     name:str
     username:str
+    avatar_url:str|None=None
     bio: str|None
     birthday:date|None
     created_at:datetime
@@ -24,6 +25,7 @@ class PublicUserResponse(BaseModel):
     id:int
     name:str
     username:str
+    avatar_url:str|None=None
     bio:str|None
     birthday:date|None
 
