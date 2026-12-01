@@ -27,7 +27,7 @@ def set_avatar(session: Session, user: Users, content: bytes | None):
     except SQLAlchemyError:
         session.rollback()
         if new_url:
-            # An ambiguous connection failure during commit must not delete a referenced file.
+
             try:
                 referenced = session.query(Users.id).filter(Users.avatar_url == new_url).first()
                 if referenced is None:
