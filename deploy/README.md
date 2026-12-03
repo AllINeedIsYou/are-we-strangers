@@ -12,7 +12,7 @@ Required production settings:
 - `AWS_MEDIA_BACKEND=s3`, `AWS_MEDIA_BUCKET`, `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`: private Neon bucket and branch-scoped storage credential. `AWS_MEDIA_CONCURRENCY=1` limits processing on the free instance.
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_WEBHOOK_ENABLED=true`, `TELEGRAM_WEBHOOK_SECRET`: at least 32 random URL-safe characters. The webhook replaces polling for this bot. Stop the local polling process before enabling it. Telegram dialogue state can expire on a restart; reopen the verification link to retry.
 - `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY`, `WEB_PUSH_SUBJECT`: server push configuration.
-- `MAIL_PROVIDER=disabled` until an HTTPS email provider is connected. Email actions return an explicit unavailable response. Free Render blocks SMTP; simply supplying the local SMTP password will not enable email.
+- `MAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `MAIL_FROM_EMAIL`, `MAIL_FROM_NAME`: transactional email over HTTPS. The sender email must be verified in Brevo; keep the API key restricted to transactional sending. If the Brevo account has an IP allowlist, allow the service's outbound IPs before enabling mail. `MAIL_PROVIDER=disabled` explicitly disables email actions; local development keeps using SMTP by default. Free Render blocks SMTP.
 
 Secrets belong in Render environment variables. `.deploy/` is ignored by Git and Docker and may contain a private local backup; never commit it. The Docker context also excludes local `.env`, media, and development dependencies.
 
