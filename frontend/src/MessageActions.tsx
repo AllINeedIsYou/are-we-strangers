@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Bookmark, Check, CheckCheck, ChevronRight, CircleCheck, Search, Copy, Forward, Paperclip, Pin, PinOff, Reply, SquarePen, Trash2 } from 'lucide-react';
 import { messageSummary, type Chat, type Message, type ReplySnapshot } from './domain';
 import MediaView from './MediaView';
@@ -6,7 +6,7 @@ import { SearchText } from './ConversationSearch';
 
 export type MessageMenuTarget = { message: Message; x: number; y: number };
 
-export function MessageBubble({ message, pinned = message.pinned, quote = message.replyTo, selected, selecting, active, searchQuery = '', searchActive = false, onMenu, onSelect, onJump }: {
+export const MessageBubble = memo(function MessageBubble({ message, pinned = message.pinned, quote = message.replyTo, selected, selecting, active, searchQuery = '', searchActive = false, onMenu, onSelect, onJump }: {
   message: Message; pinned?: boolean; quote?: ReplySnapshot; selected: boolean; selecting: boolean; active: boolean; searchQuery?: string; searchActive?: boolean;
   onMenu: (target: MessageMenuTarget) => void; onSelect: (messageId: string) => void; onJump: (messageId: string) => void;
 }) {
@@ -34,7 +34,7 @@ export function MessageBubble({ message, pinned = message.pinned, quote = messag
       <span className="message-meta">{pinned && <Pin size={11} aria-label="Закреплено" />}{message.edited && <span>изм.</span>}<time>{message.time}</time>{message.own && (message.serverId ? message.read ? <CheckCheck size={16} aria-label="Прочитано" /> : <Check size={16} aria-label="Сохранено на сервере" /> : <CheckCheck size={16} aria-label="Прочитано в демо" />)}</span>
     </div>
   </div>;
-}
+});
 
 export function MessageContextMenu({live = false, pinned = false, pinBusy = false, forwardBusy = false, forwardTargets,onForwardTo, target, onClose, onReply, onCopy, onEdit, onPin, onForward, onSelect, onMoment, onDelete }: {
   live?: boolean;

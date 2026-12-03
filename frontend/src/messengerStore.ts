@@ -1,3 +1,4 @@
+import { requestSignal } from './requestSignal.ts';
 import { ApiError, friendlyError } from './authApi.ts';
 import { chatKey, isDeletedMessages, isFutureQuestionEvent, isMomentCard, isReadReceipt, isServerMessage, mergeMessages, messengerApi, toChat, toMessage, toMoment, type DeletedMessages, type ReadReceipt, type ServerChat, type ServerFutureQuestion, type ServerMessage, type ServerMomentCard } from './messengerApi.ts';
 import type { DemoState, Message } from './domain.ts';
@@ -623,7 +624,8 @@ export class MessengerStore {
     if (!this.active || !chatId) return false;
     const epoch = this.epoch, request = Symbol(), started = this.sequence;
     this.contextRequests.set(key, request);
-    const cancellation = AbortSignal.any([signal, this.abort.signal]);
+    const scope = requestSignal([signal, this.abort.signal]);
+    const cancellation = scope.signal;
     try {
       const page = await this.api.messageContext(chatId, messageId, cancellation);
       if (!this.current(epoch) || cancellation.aborted || this.contextRequests.get(key) !== request) return false;
@@ -639,6 +641,7 @@ export class MessengerStore {
       this.historyStatus(key, { loading: false, loadingNewer: false });
       this.handleError(error, epoch); throw error;
     } finally {
+      scope.dispose();
       if (this.current(epoch) && cancellation.aborted && this.contextRequests.get(key) === request) this.historyStatus(key, { loading: false, loadingNewer: false });
     }
   };
@@ -719,29 +722,32 @@ export class MessengerStore {
     const epoch = this.epoch;
     const started = Date.parse(startedAt);
     if (!Number.isFinite(started)) return false;
-    const cancellation = AbortSignal.any([signal, this.abort.signal]);
-    if (this.refreshJob) await this.refreshJob;
-    while (this.current(epoch) && this.selectedChat === key && !cancellation.aborted) {
-      const history = this.snapshot.history[key];
-      if (!history) return false;
-      if (history.loading) {
-        await new Promise<void>(resolve => {
-          const done = () => { unsubscribe(); cancellation.removeEventListener('abort', done); resolve(); };
-          const unsubscribe = this.subscribe(() => { if (!this.snapshot.history[key]?.loading) done(); });
-          cancellation.addEventListener('abort', done, { once: true });
-          if (cancellation.aborted) done();
-        });
-        continue;
+    const scope = requestSignal([signal, this.abort.signal]);
+    const cancellation = scope.signal;
+    try {
+      if (this.refreshJob) await this.refreshJob;
+      while (this.current(epoch) && this.selectedChat === key && !cancellation.aborted) {
+        const history = this.snapshot.history[key];
+        if (!history) return false;
+        if (history.loading) {
+          await new Promise<void>(resolve => {
+            const done = () => { unsubscribe(); cancellation.removeEventListener('abort', done); resolve(); };
+            const unsubscribe = this.subscribe(() => { if (!this.snapshot.history[key]?.loading) done(); });
+            cancellation.addEventListener('abort', done, { once: true });
+            if (cancellation.aborted) done();
+          });
+          continue;
+        }
+        if (history.error) throw new ApiError(0, history.error);
+        const messages = this.snapshot.state.messages.filter(message => message.chatId === key);
+        const oldest = messages.reduce((time, message) => Math.min(time, Date.parse(message.createdAt ?? '') || Infinity), Infinity);
+        if (!history.hasOlder || oldest <= started) return true;
+        await this.loadOlder(key);
+        if (this.snapshot.history[key]?.error) throw new ApiError(0, this.snapshot.history[key].error);
+        if (this.snapshot.history[key]?.hasOlder && this.snapshot.state.messages.filter(message => message.chatId === key).length === messages.length) return false;
       }
-      if (history.error) throw new ApiError(0, history.error);
-      const messages = this.snapshot.state.messages.filter(message => message.chatId === key);
-      const oldest = messages.reduce((time, message) => Math.min(time, Date.parse(message.createdAt ?? '') || Infinity), Infinity);
-      if (!history.hasOlder || oldest <= started) return true;
-      await this.loadOlder(key);
-      if (this.snapshot.history[key]?.error) throw new ApiError(0, this.snapshot.history[key].error);
-      if (this.snapshot.history[key]?.hasOlder && this.snapshot.state.messages.filter(message => message.chatId === key).length === messages.length) return false;
-    }
-    return false;
+      return false;
+    } finally { scope.dispose(); }
   };
   createChat = async (partnerId: number) => {
     const epoch = this.epoch;

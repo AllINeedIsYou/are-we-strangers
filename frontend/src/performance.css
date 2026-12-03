@@ -1,0 +1,29 @@
+/* Move the brand as one composited surface; do not animate layout or SVG sizing. */
+.auth-screen.centered-auth .brand-trigger,
+.auth-screen.centered-auth.auth-open .brand-trigger {
+  top: 0;
+  transition: transform .65s var(--ease);
+}
+.auth-screen.centered-auth .brand-trigger {
+  transform: translateY(calc(50svh - 50%)) scale(1);
+}
+.auth-screen.centered-auth.auth-open .brand-trigger {
+  transform: translateY(var(--brand-top)) scale(var(--auth-brand-scale));
+}
+.auth-screen.centered-auth .star { transition: none; }
+.auth-screen.centered-auth .auth-form,
+.auth-screen.centered-auth.auth-open .auth-form {
+  transition: opacity .25s ease, transform .35s var(--ease), visibility 0s;
+}
+/* Bubbles never overlap other content. Blurring every row adds layers without
+   changing their appearance over the chat's dark background. Keep control glass. */
+.bubble.glass, .bubble.red-glass {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-screen.centered-auth .brand-trigger,
+  .auth-screen.centered-auth.auth-open .brand-trigger,
+  .auth-screen.centered-auth .auth-form,
+  .auth-screen.centered-auth.auth-open .auth-form { transition: none; }
+}

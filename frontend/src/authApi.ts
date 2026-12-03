@@ -1,3 +1,5 @@
+import { requestSignal } from './requestSignal.ts';
+
 export type Account = {
   id: number;
   phone: string;
@@ -62,31 +64,37 @@ function errorMessage(payload: unknown, status: number): string {
   return 'Не удалось выполнить запрос. Попробуй ещё раз';
 }
 
-export async function apiRequest<T>(path: string, body?: unknown, options: { method?: string; signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<T> {
+export async function apiRequest<T>(path: string, body?: unknown, options: { method?: string; signal?: AbortSignal; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<T> {
   const multipart = typeof FormData !== 'undefined' && body instanceof FormData;
-  let response: Response;
+  const cancellation = requestSignal([options.signal], options.timeoutMs ?? (multipart ? 180_000 : 30_000));
   try {
-    response = await fetch(path, {
+    const response = await fetch(path, {
       method: options.method || (body === undefined ? 'GET' : 'POST'),
       credentials: 'include',
       headers: { Accept: 'application/json', ...(body === undefined || multipart ? {} : { 'Content-Type': 'application/json' }), ...options.headers },
       ...(body === undefined ? {} : { body: multipart ? body as FormData : JSON.stringify(body) }),
-      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(multipart ? 180_000 : 30_000)]) : AbortSignal.timeout(multipart ? 180_000 : 30_000),
+      signal: cancellation.signal,
     });
+    if (response.status === 204) return undefined as T;
+    let payload: unknown;
+    try { payload = await response.json(); } catch (error) {
+      if (cancellation.signal.aborted) throw error;
+      throw new ApiError(response.status, 'Сервер вернул неожиданный ответ. Попробуй ещё раз позже');
+    }
+    if (!response.ok) throw new ApiError(response.status, errorMessage(payload, response.status));
+    return payload as T;
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    throw new ApiError(0, error instanceof Error && error.name === 'TimeoutError'
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(0, cancellation.signal.aborted || error instanceof Error && error.name === 'TimeoutError'
       ? 'Сервер долго не отвечает. Попробуй ещё раз'
       : 'Не удалось соединиться с сервером. Проверь подключение и попробуй ещё раз');
+  } finally {
+    cancellation.dispose();
   }
-  if (response.status === 204) return undefined as T;
-  let payload: unknown;
-  try { payload = await response.json(); } catch { throw new ApiError(response.status, 'Сервер вернул неожиданный ответ. Попробуй ещё раз позже'); }
-  if (!response.ok) throw new ApiError(response.status, errorMessage(payload, response.status));
-  return payload as T;
 }
 
-function request<T>(path: string, body?: unknown, options: { method?: string; signal?: AbortSignal } = {}): Promise<T> {
+function request<T>(path: string, body?: unknown, options: { method?: string; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<T> {
   return apiRequest<T>(`/api/auth${path}`, body, options);
 }
 
@@ -99,12 +107,12 @@ export function checkedAccount(user: Account): Account {
   return user;
 }
 
-async function accountRequest(path: string, body?: unknown, signal?: AbortSignal): Promise<Account> {
-  return checkedAccount(await request<Account>(path, body, { signal }));
+async function accountRequest(path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<Account> {
+  return checkedAccount(await request<Account>(path, body, { signal, timeoutMs }));
 }
 
 export const authApi = {
-  me: (signal?: AbortSignal) => accountRequest('/me', undefined, signal),
+  me: (signal?: AbortSignal, timeoutMs?: number) => accountRequest('/me', undefined, signal, timeoutMs),
   login: (login: string, password: string) => accountRequest('/login', { login: login.trim(), password }),
   register: (data: Registration) => request<RegistrationResult>('/register', data),
   verifyPhone: (verification_token: string, code: string) => accountRequest('/verify-phone', { verification_token, code }),

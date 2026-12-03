@@ -87,7 +87,7 @@ export default function AuthForm({ active, checking, onAuthenticated, onRegister
   }
 
   return <form ref={form} className={`auth-form ${mode === 'phone' ? 'phone-verification-form' : ''}`} aria-hidden={!active} inert={!active ? true : undefined} onSubmit={submit} aria-busy={busy}>
-    <fieldset disabled={busy || checking} className="auth-fields">
+    <fieldset disabled={busy} className="auth-fields">
       {mode === 'phone' ? <>
         <h1 className="verification-title">Подтвердим номер</h1>
         {challenge ? <>

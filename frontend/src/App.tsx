@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type SetStateAction } from 'react';
+import useEventCallback from './useEventCallback';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type SetStateAction } from 'react';
 import { Archive, ArrowLeft, ArrowUpRight, Bookmark, Check, ChevronRight, Copy, Forward, Pin, PinOff, Reply, Trash2, Clock3, LogOut, MessageCircle, MoreHorizontal, Paperclip, Phone, Search, Send, Settings, Smile, SquarePen, UserRound, X } from 'lucide-react';
 import { acceptChapter, canPulse, editMessage, forwardMessages, id, initialState, removeMessages, restoreMessages, restoreState, saveMoment, messageSummary, storageKey, timeNow, type Chat, type MediaAsset, type DemoState, type Message, type RemovedMessage, type ReplySnapshot } from './domain';
 import { MessageBubble, MessageContextMenu, type MessageMenuTarget } from './MessageActions';
@@ -86,7 +87,7 @@ function dayLabel(date: string) {
 }
 
 export default function App() {
-  const { user: account, checking, sessionError, acceptUser, clearUser, refresh } = useAuthSession();
+  const { user: account, checking, waiting, sessionError, acceptUser, clearUser, refresh } = useAuthSession();
   const { hiddenQuestions, setQuestionHidden } = useHiddenQuestions(account?.id ?? null);
   const [stage, setStage] = useState<'intro' | 'login' | 'chat'>('intro');
   const [register, setRegister] = useState(false);
@@ -203,7 +204,10 @@ export default function App() {
   const newResults = useUserSearch(newSearch, account?.id ?? null, !!account && !demoMode && modal === 'new-chat', clearUser);
   const chat = state.chats.find(item => item.id === chatId) || ((demoMode || archive.data) ? state.chats.find(item => demoMode || !archivedChatIds.has(item.serverId!)) : undefined) || emptyChat;
   const messages = !demoMode && live.store ? live.store.messagesForChat(chat.id) : state.messages.filter(item => item.chatId === chat.id);
-  const messagesById = new Map(state.messages.filter(message => message.chatId === chat.id).map(message => [message.id, message]));
+  const messagesById = useMemo(() => new Map(state.messages.filter(message => message.chatId === chat.id).map(message => [message.id, message])), [state.messages, chat.id]);
+  const messageQuotes = useMemo(() => new Map([...messagesById.values()].map(message => [message.id, { id: message.id, text: messageSummary(message), author: message.own ? name : chat.name }])), [messagesById, name, chat.name]);
+  const selectMessage = useEventCallback(toggleSelected);
+  const jumpMessage = useEventCallback(jumpToMessage);
   const replySource = replyTo ? messagesById.get(replyTo.id) : undefined;
   const replyPreview = !demoMode && replyTo
     ? replySource ? quoteFor(replySource) : { ...replyTo, text: 'Исходное сообщение недоступно', author: 'Ответ на сообщение' }
@@ -979,9 +983,9 @@ export default function App() {
   }
   return <>
     {stage !== 'chat' || !account ? <CenteredAuth active={stage === 'login'} register={register}>
-      <button className="brand-trigger" disabled={checking || authBusy} aria-label={stage === 'intro' ? 'Are we strangers? Открыть вход' : 'Are we strangers? Свернуть вход'} onClick={() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); setStage(stage === 'intro' ? 'login' : 'intro'); }}><Brand /></button>
+      <button className="brand-trigger" disabled={authBusy} aria-label={stage === 'intro' ? 'Are we strangers? Открыть вход' : 'Are we strangers? Свернуть вход'} onClick={() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); setStage(stage === 'intro' ? 'login' : 'intro'); }}><Brand /></button>
       <AuthForm active={stage === 'login'} checking={checking} onAuthenticated={acceptUser} onRegisterMode={setRegister} onBusy={setAuthBusy} onRecovery={() => setModal('recovery')} />
-      {(checking || sessionError) && <div className="auth-session-status" role="status">{checking ? 'Проверяем вход…' : <>{sessionError}<button className="text-button" onClick={() => { void refresh(); }}>Проверить вход ещё раз</button></>}</div>}
+      {(checking || sessionError) && <div className="auth-session-status" role="status">{checking ? waiting ? 'Ждём ответ сервера. После простоя запуск может занять до двух минут…' : 'Проверяем вход…' : <>{sessionError}<button className="text-button" onClick={() => { void refresh(); }}>Проверить вход ещё раз</button></>}</div>}
     </CenteredAuth> : <main className={`messenger ${mobileChat ? 'show-conversation' : ''}`} style={wide ? { '--desktop-chat-list-width': `${sidebarWidth}px` } as CSSProperties : undefined}>
       <aside id="chat-sidebar" className={`sidebar${compactSidebar ? ' sidebar-avatar-only' : ''}`}>
         <header className="sidebar-header"><button className="plain brand-home" onClick={() => { setContactOpen(false);setContactVisible(false);setPanel(null);setMobileChat(false); }} aria-label="К списку чатов"><Brand compact pulse={pulse} /></button><IconButton label="Новый разговор" className="compose-new" onClick={() => setModal('new-chat')}><SquarePen /></IconButton></header>
@@ -1038,7 +1042,7 @@ export default function App() {
             return [...renderTimelineMarkers(message.id), <Fragment key={message.id}>
             {message.createdAt && (!messages[index - 1]?.createdAt || new Date(messages[index - 1].createdAt!).toDateString() !== new Date(message.createdAt).toDateString()) && <div className="date-separator"><span>{dayLabel(message.createdAt)}</span></div>}
             {!demoMode && readEntry.boundary === message.id && <div className="unread-divider" data-unread-boundary><span>Новые сообщения</span></div>}
-            {message.kind === 'chapter' ? <ChapterDivider title={message.text} /> : <MessageBubble message={message} pinned={pinnedIds.has(message.id)} quote={original ? quoteFor(original) : undefined} selected={selectedIds.includes(message.id)} selecting={selectedIds.length > 0} active={messageMenu?.message.id === message.id || highlightId === message.id} searchQuery={messageSearch||''} searchActive={searchActiveId===message.id} onMenu={setMessageMenu} onSelect={toggleSelected} onJump={jumpToMessage} />}
+            {message.kind === 'chapter' ? <ChapterDivider title={message.text} /> : <MessageBubble message={message} pinned={pinnedIds.has(message.id)} quote={original ? messageQuotes.get(original.id) : undefined} selected={selectedIds.includes(message.id)} selecting={selectedIds.length > 0} active={messageMenu?.message.id === message.id || highlightId === message.id} searchQuery={messageSearch||''} searchActive={searchActiveId===message.id} onMenu={setMessageMenu} onSelect={selectMessage} onJump={jumpMessage} />}
             </Fragment>];
           }).concat(messages.length ? renderTimelineMarkers(null) : [])}
           {!demoMode && history?.range && <div ref={historyBottom} className="history-load-boundary history-load-newer">
